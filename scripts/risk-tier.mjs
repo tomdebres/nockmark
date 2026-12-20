@@ -12,10 +12,11 @@
 // ordinary change, for a land script to tell Tom before he's asked. `check` is
 // the "Risk tier" job: it fails when the PR touches a high-risk path and Tom
 // hasn't approved its head commit with a review (GitHub requests it from
-// CODEOWNERS). The workflow runs it from main's checkout, so the table and this
-// file are main's, never the PR's. `rerun` is what a review does
-// (risk-tier-review.yml): it reruns the PR's newest Risk tier run when the
-// review has changed the verdict.
+// CODEOWNERS), given since the PR was last force-pushed or retargeted. The
+// workflow runs it from main's checkout, so the table and this file are
+// main's, never the PR's. `rerun` is what a review does (risk-tier-review.yml):
+// it reruns the PR's newest Risk tier run when the review has changed the
+// verdict.
 //
 // The table is REVIEW.md's, or in a public repo, which keeps no REVIEW.md,
 // .github/high-risk-paths.md's (devkit PLAN.md › Public repos). On a public
@@ -106,10 +107,32 @@ export function match(rules, changes) {
   return [...hits.values()];
 }
 
-// Tom's latest verdict on the head commit, if he gave one there.
-function reviewApproves(reviews, headSha) {
+// Timeline events after which no earlier review counts. A force-push moves the
+// reviews on the old head to the new one: GitHub rewrites their commit_id, so
+// an approval of one diff would pass another (devkit#74). A retarget changes
+// what the PR merges without a new commit. A plain push needs neither: the
+// reviews stay on the commit they were given on.
+const MOVES = { head_ref_force_pushed: 'the force-push', base_ref_changed: 'the base change' };
+
+// The latest of MOVES in a PR's timeline, or null. One with a time that won't
+// parse counts as the latest of all, so no review is after it.
+function lastMove(timeline) {
+  let latest = null;
+  for (const e of timeline) {
+    if (!Object.hasOwn(MOVES, e.event)) continue;
+    const at = Date.parse(e.created_at);
+    const when = Number.isNaN(at) ? Infinity : at;
+    if (!latest || when >= latest.when) latest = { event: e.event, created_at: e.created_at, when };
+  }
+  return latest;
+}
+
+// Tom's latest verdict on the head commit, if he gave one there after the last
+// move. A review whose time won't parse is never after it.
+function reviewApproves(reviews, headSha, moved) {
   const verdicts = reviews.filter((r) => r.user === APPROVER && r.commit_id === headSha &&
-    (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED'));
+    (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED') &&
+    (!moved || Date.parse(r.submitted_at) > moved.when));
   return verdicts.at(-1)?.state === 'APPROVED';
 }
 
@@ -124,11 +147,13 @@ export function outsider(info) {
   return null;
 }
 
-export function decide({ matches, reviews, headSha, outside = null }) {
+export function decide({ matches, reviews, headSha, outside = null, timeline = [] }) {
   if (!matches.length && !outside) return { pass: true, why: 'no high-risk paths' };
   const head = headSha.slice(0, 7);
-  if (reviewApproves(reviews, headSha)) return { pass: true, why: `approved: review by ${APPROVER} on ${head}` };
-  return { pass: false, why: `needs Tom: an approving review by ${APPROVER} on ${head}` };
+  const moved = lastMove(timeline);
+  if (reviewApproves(reviews, headSha, moved)) return { pass: true, why: `approved: review by ${APPROVER} on ${head}` };
+  const after = moved ? `, after ${MOVES[moved.event]} at ${moved.created_at}` : '';
+  return { pass: false, why: `needs Tom: an approving review by ${APPROVER} on ${head}${after}` };
 }
 
 // A review reports no Risk tier of its own. A red Risk tier from one run blocks
@@ -181,25 +206,28 @@ function needPr({ repo, pr }, cmd) {
   if (!repo || !/^\d+$/.test(pr ?? '')) throw new Error(`${cmd} needs --repo <owner/name> --pr <n>`);
 }
 
-// The PR as Risk tier sees it: its head, labels, files and reviews.
+// The PR as Risk tier sees it: its head, labels, files, reviews and the
+// timeline's events (only their kind and time).
 function readPr(repo, pr) {
   const rules = readRules();
   const info = JSON.parse(gh('api', `repos/${repo}/pulls/${pr}`));
   const files = jsonLines(gh('api', '--paginate', `repos/${repo}/pulls/${pr}/files`,
     '--jq', '.[] | {filename, status, previous_filename}'));
   const reviews = jsonLines(gh('api', '--paginate', `repos/${repo}/pulls/${pr}/reviews`,
-    '--jq', '.[] | {user: .user.login, state, commit_id}'));
+    '--jq', '.[] | {user: .user.login, state, commit_id, submitted_at}'));
+  const timeline = jsonLines(gh('api', '--paginate', `repos/${repo}/issues/${pr}/timeline?per_page=100`,
+    '--jq', '.[] | {event, created_at}'));
   return {
     state: info.state, headSha: info.head.sha, labels: info.labels.map((l) => l.name),
-    files, reviews, matches: match(rules, fromPullFiles(files)), outside: outsider(info),
+    files, reviews, timeline, matches: match(rules, fromPullFiles(files)), outside: outsider(info),
   };
 }
 
 function check(args) {
   needPr(args, 'check');
   const { repo, pr } = args;
-  const { headSha, labels, files, reviews, matches, outside } = readPr(repo, pr);
-  const verdict = decide({ matches, reviews, headSha, outside });
+  const { headSha, labels, files, reviews, timeline, matches, outside } = readPr(repo, pr);
+  const verdict = decide({ matches, reviews, headSha, outside, timeline });
   const out = [];
   out.push(matches.length
     ? `Risk tier: ${matches.length} high-risk path${matches.length === 1 ? '' : 's'} (${readTable(ROOT).file})`

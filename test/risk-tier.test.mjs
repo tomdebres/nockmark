@@ -203,6 +203,61 @@ test('a review approves only from the approver, on the head commit, as the lates
   assert.equal(pass(r(), r({ state: 'COMMENTED' })), true);
 });
 
+// shortlist#7 (devkit#74): Tom approved at 17:51:18, the agent force-pushed at
+// 17:56:25, and GitHub then reported his review on the new head. The reviews
+// below are as GitHub reports them after a force-push: on the head, whatever
+// commit Tom saw.
+const APPROVED_AT = '2026-11-30T17:51:18Z', PUSHED_AT = '2026-11-30T17:56:25Z';
+const tom = (submitted_at, state = 'APPROVED') => ({ user: APPROVER, state, commit_id: HEAD, submitted_at });
+const forcePush = (created_at = PUSHED_AT) => ({ event: 'head_ref_force_pushed', created_at });
+
+test('approve, then force-push a different diff: red, as GitHub moves the approval to the new head', () => {
+  const v = decide({ matches: touched('M\tschema.sql', 'M\tsrc/auth.mjs'), reviews: [tom(APPROVED_AT)], headSha: HEAD, timeline: [forcePush()] });
+  assert.deepEqual(v, { pass: false, why: `needs Tom: an approving review by ${APPROVER} on aaaaaaa, after the force-push at ${PUSHED_AT}` });
+});
+
+test('approve, then rebase the same patch onto main: red as well, Risk tier compares no diffs and Tom taps again', () => {
+  // The case shortlist#7 was. Telling it from the one above means fetching both
+  // heads into a pull_request_target job and judging a range-diff: Tom's tap is
+  // the cheaper check.
+  const v = decide({ matches: touched('M\tschema.sql'), reviews: [tom(APPROVED_AT)], headSha: HEAD, timeline: [forcePush()] });
+  assert.equal(v.pass, false, v.why);
+});
+
+test('approve after the last force-push: green', () => {
+  const matches = touched('M\tschema.sql');
+  const pass = (reviews, timeline) => decide({ matches, reviews, headSha: HEAD, timeline }).pass;
+  const later = '2026-11-30T17:58:00Z';
+  assert.equal(pass([tom(APPROVED_AT), tom(later)], [forcePush()]), true);
+  // Changes requested before the push no longer count either way.
+  assert.equal(pass([tom(APPROVED_AT, 'CHANGES_REQUESTED'), tom(later)], [forcePush()]), true);
+  assert.equal(pass([tom(later), tom('2026-11-30T17:59:00Z', 'CHANGES_REQUESTED')], [forcePush()]), false);
+  // Only the latest push matters, wherever it sits in the timeline.
+  assert.equal(pass([tom(later)], [forcePush('2026-11-30T18:05:00Z'), forcePush()]), false);
+  assert.equal(pass([tom(later)], [forcePush('2026-11-30T17:00:00Z'), forcePush()]), true);
+});
+
+test('a retarget voids an earlier approval too; other timeline events, and a bad time, decide nothing in its favour', () => {
+  const matches = touched('M\tschema.sql');
+  const decideWith = (reviews, timeline) => decide({ matches, reviews, headSha: HEAD, timeline });
+  const retarget = { event: 'base_ref_changed', created_at: PUSHED_AT };
+  assert.deepEqual(decideWith([tom(APPROVED_AT)], [retarget]),
+    { pass: false, why: `needs Tom: an approving review by ${APPROVER} on aaaaaaa, after the base change at ${PUSHED_AT}` });
+  // Plain pushes, comments and reviews in the timeline aren't moves.
+  const noise = [{ event: 'committed', created_at: null }, { event: 'reviewed', created_at: null },
+    { event: 'commented', created_at: '2026-11-30T18:00:00Z' }, { event: 'review_requested', created_at: '2026-11-30T18:00:00Z' }];
+  assert.equal(decideWith([tom(APPROVED_AT)], noise).pass, true);
+  // In the same second as the push is not after it; a time that won't parse
+  // fails closed, on either side.
+  assert.equal(decideWith([tom(PUSHED_AT)], [forcePush()]).pass, false);
+  assert.equal(decideWith([tom('2026-11-30T17:58:00Z')], [forcePush('garbled')]).pass, false);
+  assert.equal(decideWith([tom(undefined)], [forcePush()]).pass, false);
+  // With no move, a review keeps counting by its commit alone, as before.
+  assert.equal(decideWith([tom(undefined)], []).pass, true);
+  // The latest move names itself, wherever it sits in the timeline.
+  assert.match(decideWith([], [forcePush('2026-11-30T18:05:00Z'), retarget, ...noise]).why, /after the force-push at 2026-11-30T18:05:00Z$/);
+});
+
 test('CODEOWNERS names the approver on every "any" row and leaves the deleted-only rows to Risk tier', () => {
   const generated = codeowners(rules);
   assert.match(generated, new RegExp(`^/schema\\.sql @${APPROVER}$`, 'm'));
@@ -215,13 +270,14 @@ test('CODEOWNERS names the approver on every "any" row and leaves the deleted-on
 // The job as GitHub runs it: gh answers from files, and logs every call.
 // `runs` is what each successive look at the Risk tier runs finds; the last
 // answer repeats.
-function job(t, { files, labels = [], reviews = [], state = 'open', runs = [[]], cmd = 'check', refuse = false, pr = {}, table = 'REVIEW.md' }) {
+function job(t, { files, labels = [], reviews = [], timeline = [], state = 'open', runs = [[]], cmd = 'check', refuse = false, pr = {}, table = 'REVIEW.md' }) {
   const { dir, script } = fixture(t, table);
   mkdirSync(path.join(dir, 'bin'));
   const lines = (rows) => rows.map((x) => JSON.stringify(x)).join('\n');
   writeFileSync(path.join(dir, 'pr.json'), JSON.stringify({ state, labels: labels.map((name) => ({ name })), ...pr, head: { sha: HEAD, ...pr.head } }));
   writeFileSync(path.join(dir, 'files.jsonl'), lines(files));
   writeFileSync(path.join(dir, 'reviews.jsonl'), lines(reviews));
+  writeFileSync(path.join(dir, 'timeline.jsonl'), lines(timeline));
   runs.forEach((r, i) => writeFileSync(path.join(dir, `runs-${i + 1}.jsonl`), lines(r)));
   if (refuse) writeFileSync(path.join(dir, 'refuse'), '');
   writeFileSync(path.join(dir, 'bin/gh'), String.raw`#!/bin/bash
@@ -233,6 +289,7 @@ case "$*" in
     cat "$STUB/runs-$n.jsonl" ;;
   *"pulls/12/files"*) cat "$STUB/files.jsonl" ;;
   *"pulls/12/reviews"*) cat "$STUB/reviews.jsonl" ;;
+  "api --paginate repos/${REPO}/issues/12/timeline?per_page=100 "*) cat "$STUB/timeline.jsonl" ;;
   "api repos/${REPO}/pulls/12") cat "$STUB/pr.json" ;;
   "api -X "*) if [ -f "$STUB/refuse" ]; then echo "gh: HTTP 403" >&2; exit 1; fi ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
@@ -365,6 +422,26 @@ test('a review that changes nothing reruns nothing; one mid-run waits for it to 
   assert.equal(r.code, 0, r.out);
   assert.doesNotMatch(r.calls, /actions|-X/);
   assert.equal(job(t, { files, cmd: 'rerun' })('--pr', 'x').code, 2);
+});
+
+test('the job reads the timeline: an approval from before a force-push fails, and Tom\'s new one reruns the red run to green', (t) => {
+  const files = [{ filename: 'schema.sql', status: 'modified' }];
+  // As GitHub's timeline answers, plain commits and reviews with no time.
+  const timeline = [{ event: 'reviewed', created_at: null }, { event: 'committed', created_at: null }, forcePush()];
+  let r = job(t, { files, reviews: [tom(APPROVED_AT)], timeline })();
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, new RegExp(`^FAIL: needs Tom: an approving review by ${APPROVER} on aaaaaaa, after the force-push at ${PUSHED_AT}$`, 'm'));
+  assert.match(r.calls, /^gh api --paginate repos\/owner\/repo\/issues\/12\/timeline\?per_page=100 --jq /m);
+  const again = [tom(APPROVED_AT), tom('2026-11-30T17:58:00Z')];
+  r = job(t, { files, reviews: again, timeline })();
+  assert.equal(r.code, 0, r.out);
+  r = job(t, { files, reviews: again, timeline, cmd: 'rerun', runs: [[run(41, 'failure')]] })();
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.calls, /^gh api -X POST repos\/owner\/repo\/actions\/runs\/41\/rerun$/m);
+  // The old approval alone leaves the red run as it is.
+  r = job(t, { files, reviews: [tom(APPROVED_AT)], timeline, cmd: 'rerun', runs: [[run(41, 'failure')]] })();
+  assert.equal(r.code, 0, r.out);
+  assert.doesNotMatch(r.calls, /-X/);
 });
 
 test('the job fails closed when GitHub can\'t be read, and on bad arguments', (t) => {
