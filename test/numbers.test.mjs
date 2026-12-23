@@ -134,6 +134,20 @@ test('a run’s title is the one in the list, and holds nothing unseen', () => {
   for (const r of [...zk, ...ai]) assert.ok(titles.has(title(r)), title(r));
 });
 
+// The server draws a run's share image by the same rules: `Field` in share.rs.
+test('a run’s dots and its day are the ones in the list', () => {
+  const listed = JSON.parse(readFileSync(path.join(ROOT, 'test/run-fields.json'), 'utf8'));
+  for (const { per_win, wins, accepted, day: written, count, dots: won } of listed) {
+    const run = { perWin: per_win, wins, attempts: wins.at(-1) + 1, expected: wins.length * per_win };
+    const field = dots(run, 256);
+    assert.deepEqual([field.count, field.wins, day(accepted).toLowerCase()], [count, won, written]);
+  }
+  // The saved runs are all on it.
+  for (const r of [...zk, ...ai]) {
+    assert.deepEqual(listed.find(l => l.run === `${r.track} ${r.id}`)?.wins, r.wins, `${r.track} ${r.id}`);
+  }
+});
+
 test('the page opens on the fastest machine, on its run nearest average luck', () => {
   assert.equal(opening(zk, ai).id, 7);
   const lucky = { ...find(zk, 7), id: 70, luck: 0.4, rate: 40e6 };
