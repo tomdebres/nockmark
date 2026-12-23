@@ -112,7 +112,7 @@ host's ranked rate then recovers the same fraction of its true grind
 throughput, instead of one that depends on whichever CPU did the proving.
 Both clients prove each win while the grind goes on, so the window is the grind
 plus one certificate and that fraction is about 97 % at k = 16 (about 2/3
-for a run made the old way, grind first and prove after, which the board marks
+for a run made the old way, grind first and prove after, which the JSON marks
 `serial`). Pass
 `--attempts <n>` to pick the tier yourself (expected grind attempts per win) or
 `--target <hex>` to pin the difficulty outright; either skips the calibration,
@@ -137,7 +137,7 @@ ZK track (`zk-bench`):
    verifies the STARK twice: upstream's native verifier and the consensus Hoon
    verifier. One nonce counts once, whatever the proof bytes. The rate is
    k × the tier's expected hashes, over `submitted_at − issued_at` on the
-   server's own clock. Client-reported timings are displayed but never
+   server's own clock. Client-reported timings are in the JSON but never
    ranked.
 
 The `%3` complete-proof submissions of earlier versions are retired: the

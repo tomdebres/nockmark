@@ -1,5 +1,5 @@
 // The new home page: one run as a field, one second of each machine, both boards,
-// and what the hardware earns. Its method and submit sections are in next.html.
+// and what the hardware earns. Its method and submit sections are in index.html.
 import {
   TARIFF, balance, board, clock, count, daily, day, economics, electricity, machines, month, nock,
   opening, power, rate, second, spread, title, unranked, usd, wait, words,
@@ -31,7 +31,7 @@ const retry = (id, again) => h('p', null, button('try again', async () => {
   section(id).querySelector('h2').focus({ preventScroll: true });
 }));
 
-const TRACKS = { zk: 'runs', ai: 'ai' }; // each board, and its section in next.html
+const TRACKS = { zk: 'runs', ai: 'ai' }; // each board, and its section in index.html
 const boards = {}; // each board's runs, or null when they didn't load
 const older = {}; // how many unranked runs each board's JSON has
 const fields = {}; // the small fields each board shows
@@ -425,7 +425,7 @@ async function loadDays() {
   difficulty();
 }
 
-// ---- how to send a run: one of the ways in next.html at a time
+// ---- how to send a run: one of the ways in index.html at a time
 
 const ways = [...document.querySelectorAll('.way')];
 const picks = ways.map((way, i) => {

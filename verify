@@ -58,15 +58,14 @@ files() {
       [ ! -f "$f" ] || printf '%s\0' "$f"
     done
 }
-sh=() py=() json=() toml=() html=() js=()
+sh=() py=() json=() toml=() js=()
 while IFS= read -r -d '' f; do sh+=("$f"); done < <(files '*.sh')
 while IFS= read -r -d '' f; do py+=("$f"); done < <(files '*.py')
 while IFS= read -r -d '' f; do json+=("$f"); done < <(files '*.json')
 while IFS= read -r -d '' f; do toml+=("$f"); done < <(files '*.toml')
-while IFS= read -r -d '' f; do html+=("$f"); done < <(files 'registry/static/*.html')
 while IFS= read -r -d '' f; do js+=("$f"); done < <(files 'registry/static/*.js')
 # An empty list would pass a check without it checking anything.
-for n in "${#sh[@]}" "${#py[@]}" "${#json[@]}" "${#toml[@]}" "${#html[@]}" "${#js[@]}"; do
+for n in "${#sh[@]}" "${#py[@]}" "${#json[@]}" "${#toml[@]}" "${#js[@]}"; do
   [ "$n" -gt 0 ] || { echo "verify: FAILED listing files: git found none of one kind"; exit 1; }
 done
 
@@ -95,26 +94,20 @@ for f in sys.argv[1:]:
     except tomllib.TOMLDecodeError as e: print(f"{f}: {e}", file=sys.stderr); bad = 1
 sys.exit(bad)' "${toml[@]}"
 # The registry serves its pages' JS as written, and nothing else checks it: the
-# inline <script>s of the .html files, and the .js files, which are ES modules.
-# Each goes to a temp file outside the checkout for node --check, a module as
-# .mjs, so that Node reads it as one whatever its version.
-step "node --check: ${#js[@]} .js and the inline <script>s of ${#html[@]} .html in registry/static/" \
-  python3 -I -c 'import re, subprocess, sys, tempfile, os
+# .js files, which are ES modules. (No page has a script inline: its policy would
+# refuse it, and registry/tests/http.rs checks there is none.) Each goes to a temp
+# file outside the checkout for node --check, as .mjs, so that Node reads it as a
+# module whatever its version.
+step "node --check: ${#js[@]} .js in registry/static/" \
+  python3 -I -c 'import subprocess, sys, tempfile, os
 bad = 0
 with tempfile.TemporaryDirectory() as d:
     for f in sys.argv[1:]:
-        src = open(f, encoding="utf-8").read()
-        if f.endswith(".js"):
-            scripts = [(f, ".mjs", src)]
-        else:
-            scripts = [(f"{f} <script> #{i}", ".mjs" if "module" in m.group(1) else ".js", m.group(2))
-                       for i, m in enumerate(re.finditer(r"<script(?![^>]*\bsrc=)([^>]*)>(.*?)</script>", src, re.S))]
-        for i, (label, ext, js) in enumerate(scripts):
-            p = os.path.join(d, f"{os.path.basename(f)}.{i}{ext}")
-            open(p, "w", encoding="utf-8").write(js)
-            r = subprocess.run(["node", "--check", p], capture_output=True, text=True)
-            if r.returncode: print(f"{label}:\n{r.stderr}", file=sys.stderr); bad = 1
-sys.exit(bad)' "${html[@]}" "${js[@]}"
+        p = os.path.join(d, f"{os.path.basename(f)}.mjs")
+        open(p, "w", encoding="utf-8").write(open(f, encoding="utf-8").read())
+        r = subprocess.run(["node", "--check", p], capture_output=True, text=True)
+        if r.returncode: print(f"{f}:\n{r.stderr}", file=sys.stderr); bad = 1
+sys.exit(bad)' "${js[@]}"
 # The reviewer's bookkeeping (devkit's, verbatim). Node is on the runner and the Mac.
 step 'reviewer rounds (node --test test/review-round.test.mjs)' \
   node --test test/review-round.test.mjs

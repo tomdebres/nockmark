@@ -1,8 +1,7 @@
-//! The new pages and the files they load. The home page is at `/next` and the
-//! API reference at `/next/api`. A ranked run has an address of its own, `/zk/7`
-//! or `/ai/12`: the home page opened on it, which `http` looks up and `run_page`
-//! writes. Only these link to each other, and all are kept out of search engines,
-//! while `http` still serves today's pages.
+//! The site's pages and the files they load. The home page is at `/` and the API
+//! reference at `/api`. A ranked run has an address of its own, `/zk/7` or
+//! `/ai/12`: the home page opened on it, which `http` looks up and `run_page`
+//! writes.
 //!
 //! The files are a fixed list compiled into the binary. Each is served at
 //! `/assets/<name>.<hash of its contents>.<ext>`, so a browser may keep it for a
@@ -12,13 +11,13 @@
 use std::sync::LazyLock;
 
 use axum::extract::Path;
-use axum::http::{header, HeaderName, StatusCode};
-use axum::response::{Html, IntoResponse, Response};
+use axum::http::{header, StatusCode};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::Router;
 
-/// What a new page may load: files and JSON from this server. Inline script
-/// and style are refused too, so today's pages can't carry it.
+/// What a page may load: files and JSON from this server. Inline script and
+/// style are refused too.
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
                       font-src 'self'; img-src 'self'; connect-src 'self'; \
                       base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -73,11 +72,11 @@ static ASSETS: LazyLock<Vec<Asset>> = LazyLock::new(|| {
 });
 
 static HOME: LazyLock<String> =
-    LazyLock::new(|| link(include_str!("../static/next.html"), &ASSETS));
+    LazyLock::new(|| link(include_str!("../static/index.html"), &ASSETS));
 static API: LazyLock<String> =
-    LazyLock::new(|| link(include_str!("../static/next-api.html"), &ASSETS));
+    LazyLock::new(|| link(include_str!("../static/api.html"), &ASSETS));
 static NO_RUN: LazyLock<String> =
-    LazyLock::new(|| link(include_str!("../static/next-404.html"), &ASSETS));
+    LazyLock::new(|| link(include_str!("../static/404.html"), &ASSETS));
 
 /// `text` with each asset's plain address replaced by the one it is served at.
 fn link(text: &str, assets: &[Asset]) -> String {
@@ -238,8 +237,12 @@ fn three_figures(v: f64) -> String {
 
 pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
-        .route("/next", get(home))
-        .route("/next/api", get(api))
+        .route("/", get(home))
+        .route("/api", get(api))
+        // Where these two were before they replaced the old pages. Not permanent:
+        // a browser would remember that past a rollback.
+        .route("/next", get(|| async { Redirect::temporary("/") }))
+        .route("/next/api", get(|| async { Redirect::temporary("/api") }))
         .route("/assets/:name", get(asset))
 }
 
@@ -248,20 +251,17 @@ const HOME_TITLE: &str = "nockmark: nockchain mining benchmarks";
 
 async fn home() -> Response {
     let description = "Nockchain mining rates computed from verified proofs.";
-    page(StatusCode::OK, about(&HOME, "/next", HOME_TITLE, description))
+    page(StatusCode::OK, about(&HOME, "/", HOME_TITLE, description))
 }
 
 async fn api() -> Response {
     let description = "The HTTP API of the Nockmark registry: runs, challenges, difficulty and prices.";
-    page(StatusCode::OK, about(&API, "/next/api", "nockmark api", description))
+    page(StatusCode::OK, about(&API, "/api", "nockmark api", description))
 }
 
 fn page(status: StatusCode, html: String) -> Response {
-    let headers = [
-        (header::CONTENT_SECURITY_POLICY, POLICY),
-        (header::CACHE_CONTROL, "no-cache"),
-        (HeaderName::from_static("x-robots-tag"), "noindex"),
-    ];
+    let headers =
+        [(header::CONTENT_SECURITY_POLICY, POLICY), (header::CACHE_CONTROL, "no-cache")];
     (status, headers, Html(html)).into_response()
 }
 
