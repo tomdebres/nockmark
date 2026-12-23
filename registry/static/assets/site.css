@@ -237,6 +237,7 @@ details :is(th, td).l { padding-left: 0; }
 /* Difficulty by day. */
 .now { display: flex; flex-wrap: wrap; gap: 14px 44px; margin-bottom: 28px; }
 .now dt { color: var(--dim); font-size: 13px; }
+#difficulty h3 { display: flex; flex-wrap: wrap; gap: 0 24px; margin: 44px 0 28px; font-size: inherit; }
 .days { position: relative; margin-bottom: 12px; padding-bottom: 26px; }
 .days span { position: absolute; bottom: 0; color: var(--dim); font-size: 13px; }
 

@@ -197,16 +197,18 @@ export const electricity = (watts, cents) =>
   watts != null && cents >= 0 ? watts * 24 / 1000 * cents / 100 : null;
 
 /** Readings, `[unix seconds, value]`, as one entry for each UTC day from the first
- *  to the last. A day without a reading has no median. */
-export function daily(points) {
+ *  to the last, or over all the days of `within`. A day without a reading has no
+ *  median. */
+export function daily(points, within = points) {
+  if (!points.length) return [];
   const days = new Map();
   for (const [at, value] of points) {
     const day = Math.floor(at / 86400);
     if (!days.has(day)) days.set(day, []);
     days.get(day).push(value);
   }
-  if (!days.size) return [];
-  const first = Math.min(...days.keys()), last = Math.max(...days.keys());
+  const all = within.map(([at]) => Math.floor(at / 86400));
+  const first = Math.min(...all), last = Math.max(...all);
   return Array.from({ length: last - first + 1 }, (_, i) => {
     const values = (days.get(first + i) ?? []).sort((a, b) => a - b), half = values.length >> 1;
     return {
@@ -215,6 +217,19 @@ export function daily(points) {
       median: values.length ? (values[half] + values.at(-half - 1)) / 2 : null,
     };
   });
+}
+
+/** The days of AI readings it takes to draw them. Under two weeks they would be a
+ *  few columns at one edge, and say nothing that today's figure doesn't. */
+const ENOUGH = 14;
+
+/** Both puzzles' readings by day, over the same days, so that one chart can stand
+ *  under the other. Null is one that didn't load; AI's are empty until there are
+ *  `ENOUGH`. */
+export function difficulties(zk, ai) {
+  const drawn = ai && (daily(ai).filter(d => d.readings).length >= ENOUGH ? ai : []);
+  const both = [...zk ?? [], ...drawn ?? []];
+  return { zk: zk && daily(zk, both), ai: drawn && daily(drawn, both) };
 }
 
 /** The first of 1, 2, 5, 10, 20, 50 and so on that is `v` or more: what one dot

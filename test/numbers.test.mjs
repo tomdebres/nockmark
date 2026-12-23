@@ -10,7 +10,7 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 // As a data: URL, so that Node reads the file as a module whatever its version.
 const source = readFileSync(path.join(ROOT, 'registry/static/assets/numbers.js'));
 const {
-  TARIFF, balance, board, clock, count, daily, day, dots, economics, electricity, machine, machines,
+  TARIFF, balance, board, clock, count, daily, day, difficulties, dots, economics, electricity, machine, machines,
   month, nock, opening, parse, pools, power, rate, roundUp, second, spread, title, unranked, usd, wait,
   words,
 } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
@@ -240,7 +240,36 @@ test('difficulty by day: the median of its readings, and days without one kept',
     { start: Date.UTC(2026, 9, 4), readings: 2, median: 6 },
   ]);
   assert.deepEqual(daily([]), []);
+  // Over the days of a longer series, the ones around it are days without a reading.
+  const over = daily([[at(2, 9), 7]], [[at(1, 23), 1], [at(2, 1), 1], [at(4, 0), 1]]);
+  assert.deepEqual(over.map(d => [new Date(d.start).getUTCDate(), d.median]), [[1, null], [2, 7], [3, null], [4, null]]);
+  assert.deepEqual(daily([], [[at(1, 0), 5]]), []);
   assert.equal(month(Date.UTC(2026, 11, 1)), 'dec');
+});
+
+test('both difficulties: the same days for each, and ai only from 14 days of readings', () => {
+  const readings = (days, value) => days.map(d => [Date.UTC(2026, 9, d, 12) / 1000, value]);
+  const from = (first, count) => Array.from({ length: count }, (_, i) => first + i);
+  const medians = days => days.map(d => d.median);
+  const zk = readings(from(1, 20), 5);
+
+  // Two weeks with a gap in it: 14 days read, on 3 to 17 October without the 10th.
+  const enough = readings(from(3, 15).filter(d => d !== 10), 9), both = difficulties(zk, enough);
+  assert.deepEqual(medians(both.zk), Array(20).fill(5));
+  assert.deepEqual(medians(both.ai), from(1, 20).map(d => d < 3 || d > 17 || d === 10 ? null : 9));
+  assert.deepEqual(both.zk.map(d => d.start), both.ai.map(d => d.start));
+
+  // A day short, however many readings: none are drawn, and zk is as if there were none.
+  const short = [...enough.slice(1), ...enough.slice(1)];
+  for (const few of [short, []]) assert.deepEqual(difficulties(zk, few), { zk: daily(zk), ai: [] });
+  // Days that only ai has are gaps in zk.
+  assert.deepEqual(medians(difficulties(zk.slice(4), enough).zk).slice(0, 3), [null, null, 5]);
+
+  // One that didn’t load doesn’t take the other with it.
+  assert.deepEqual(difficulties(zk, null), { zk: daily(zk), ai: null });
+  assert.deepEqual(difficulties(null, enough), { zk: null, ai: daily(enough) });
+  assert.deepEqual(difficulties(null, null), { zk: null, ai: null });
+  assert.deepEqual(difficulties([], enough), { zk: [], ai: daily(enough) });
 });
 
 test('our own runs are the ones on the list', () => {
