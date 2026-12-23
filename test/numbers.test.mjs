@@ -1,0 +1,154 @@
+// The home page's number rules (registry/static/assets/numbers.js), against the
+// rows saved from the live registry on 13 November 2026. The expected figures
+// below are worked out here from the rows' own fields, or by hand.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+// As a data: URL, so that Node reads the file as a module whatever its version.
+const source = readFileSync(path.join(ROOT, 'registry/static/assets/numbers.js'));
+const {
+  board, clock, count, day, dots, machine, nock, opening, parse, rate, spread, usd, wait,
+} = await import(`data:text/javascript;base64,${source.toString('base64')}`);
+
+const saved = track =>
+  readFileSync(path.join(ROOT, `bench-results/econ/2026-11-13-snapshot/leaderboard-${track}.json`), 'utf8');
+const REWARD = 1228.8;
+const zk = board('zk', saved('zk'), REWARD), ai = board('ai', saved('ai'), REWARD);
+const find = (runs, id) => runs.find(r => r.id === id);
+
+test('only ranked runs, in rank order', () => {
+  assert.deepEqual(zk.map(r => [r.rank, r.id]), [[1, 7], [2, 8], [3, 6], [4, 5]]);
+  assert.deepEqual(ai.map(r => [r.rank, r.id]), [[1, 12], [2, 13], [3, 14], [4, 10], [5, 15], [6, 11]]);
+  assert.deepEqual(board('zk', '[]'), []);
+});
+
+test('verified rate: expected attempts × work ÷ server time, to three figures', () => {
+  assert.deepEqual(zk.map(r => rate(r.rate)), ['17.3M', '7.66M', '6.42M', '237k']);
+  assert.deepEqual(ai.map(r => rate(r.rate)), ['234T', '151B', '137B', '62.2B', '31.3B', '193M']);
+  for (const r of [...zk, ...ai]) {
+    const row = JSON.parse(saved(r.track)).find(x => x.id === r.id && x.rank != null);
+    const work = { 'dense-peak': 2097152, 'canonical-moe': 65536 }[row.statement] ?? 1;
+    assert.equal(r.rate, 16 * row.expected_attempts_per_win * work / (row.server_window_ms / 1000));
+    const served = row.verified_zk_hashes_per_sec_lb ?? row.verified_mac_per_sec_lb;
+    assert.ok(Math.abs(r.rate / served - 1) < 0.001, `${r.track} ${r.id}`);
+  }
+  assert.equal(find(zk, 7).sum, '16 × 1,073,741,824 ÷ 992.119 s');
+  assert.equal(find(ai, 12).sum, '16 × 4,294,967,296 × 2,097,152 MAC ÷ 617.022 s');
+});
+
+test('a sum that is off the served rate gives way to it', () => {
+  const rows = parse(saved('zk'));
+  const served = rate => {
+    rows[0].verified_zk_hashes_per_sec_lb = rate;
+    return board('zk', JSON.stringify(rows))[0];
+  };
+  assert.deepEqual([served(17_400_000).rate, served(17_400_000).sum], [17_400_000, null]);
+  assert.equal(served(17_330_000).sum, '16 × 1,073,741,824 ÷ 992.119 s');
+});
+
+test('attempts: the last winning number + 1, and over server time beside the rate', () => {
+  assert.equal(find(zk, 7).attempts, 15_526_464_515);
+  assert.equal(find(ai, 12).attempts, 55_924_616_487);
+  assert.deepEqual(zk.map(r => rate(r.tried)), ['15.6M', '13.9M', '5.68M', '124k']);
+  assert.equal(rate(find(ai, 12).tried), '190T');
+  assert.equal(find(zk, 7).expected, 17_179_869_184);
+  assert.deepEqual(zk.map(r => r.luck.toFixed(3)), ['0.904', '1.812', '0.884', '0.524']);
+});
+
+test('a ZK attempt number is five digits in base p, lowest first', () => {
+  const rows = parse(saved('zk')).slice(0, 1);
+  rows[0].win_nonces = rows[0].win_nonces.map((n, i) => (i === 15 ? ['5', '2', '0', '0', '0'] : n));
+  const [r] = board('zk', JSON.stringify(rows));
+  assert.equal(r.wins[15], Number(2n * (2n ** 64n - 2n ** 32n + 1n) + 5n));
+  // Nobody counted that far, so nothing is worked out from it.
+  assert.deepEqual([r.attempts, r.tried, r.luck], [null, null, null]);
+  assert.equal(rate(r.tried), '–');
+  assert.deepEqual(dots(r, 1024).wins, []);
+  assert.equal(rate(r.rate), '17.3M');
+});
+
+test('the challenge keeps every digit', () => {
+  assert.equal(find(zk, 7).challenge, '5737449432989356728');
+  assert.equal(find(ai, 12).challenge, '10675021785452144429');
+  // What JSON.parse makes of it.
+  assert.notEqual(String(JSON.parse('10675021785452144429')), '10675021785452144429');
+  // The word in what a sender typed is left alone.
+  const typed = JSON.stringify([{ hardware: 'x","nonce":12,"y', prover_version: '"nonce":3' }]);
+  assert.deepEqual(parse(typed), JSON.parse(typed));
+});
+
+test('each win is on the dot that holds its attempt', () => {
+  for (const [r, perDot, wins, total, expected] of [
+    [find(zk, 7), 1_048_576,
+      [427, 1217, 2152, 3357, 4599, 4666, 4712, 4905, 5902, 6859, 7422, 9212, 12441, 12551, 13374, 14807], 14808, 16383],
+    [find(zk, 8), 524_288, null, null, 16383],
+    [find(ai, 12), 4_194_304, null, null, 16383],
+  ]) {
+    const d = dots(r, 1024);
+    assert.equal(d.perDot, perDot);
+    assert.equal(d.expected, expected);
+    if (wins) assert.deepEqual(d.wins, wins);
+    if (total) assert.equal(d.count, total);
+    assert.equal(d.wins.length, 16);
+    r.wins.forEach((attempt, i) => {
+      assert.ok(d.wins[i] * perDot <= attempt && attempt < (d.wins[i] + 1) * perDot, `win ${i + 1}`);
+    });
+    // The run stopped at its last win, so that is on the last dot.
+    assert.equal(d.wins[15], d.count - 1);
+  }
+});
+
+test('hardware is split into a name and a detail, and is only ever text', () => {
+  assert.deepEqual(zk.map(r => r.machine.name), ['RTX 5090', 'RTX 4090', 'RTX 3090', 'Apple M1 Max']);
+  assert.equal(find(zk, 7).machine.detail, 'AMD EPYC 7663, 112 threads');
+  assert.equal(find(zk, 8).machine.detail, 'Intel Core i5-14600KF, 20 threads');
+  assert.equal(find(zk, 5).machine.detail, '10 cores, 32GB');
+  const typed = '<img src=x onerror=alert(1)>';
+  assert.deepEqual(machine(typed), { raw: typed, name: typed, detail: '' });
+  assert.equal(machine('').name, 'unnamed');
+  assert.equal(machine(' · host ').name, 'unnamed');
+  assert.equal(machine(null).name, 'unnamed');
+});
+
+test('the page opens on the fastest machine, on its run nearest average luck', () => {
+  assert.equal(opening(zk, ai).id, 7);
+  const lucky = { ...find(zk, 7), id: 70, luck: 0.4, rate: 40e6 };
+  assert.equal(opening([lucky, ...zk], ai).id, 7);
+  // A run with no count has nothing to draw.
+  assert.equal(opening([{ ...lucky, luck: null }], ai).id, 12);
+  assert.equal(opening([], []), null);
+});
+
+test('our own runs are the ones on the list', () => {
+  assert.ok([...zk, ...ai].every(r => r.ours));
+  const rows = parse(saved('ai')).slice(0, 1).map(row => ({ ...row, id: 16 }));
+  assert.equal(board('ai', JSON.stringify(rows))[0].ours, false);
+});
+
+test('earnings and the wait for a block', () => {
+  assert.deepEqual(zk.map(r => nock(r.nock)), ['19.6', '8.68', '7.28', '0.27']);
+  assert.deepEqual(zk.map(r => usd(r.usd)), ['0.24', '0.11', '0.089', '0.003']);
+  assert.deepEqual(zk.map(r => wait(r.days)), ['63 days', '142 days', '169 days', '12.5 years']);
+  assert.equal(nock(find(ai, 11).nock), '0.0000061');
+  assert.equal(usd(find(ai, 11).usd), '<0.001');
+  assert.equal(wait(find(ai, 11).days), '550,000 years');
+  // No price, or no reward: a dash, never a zero.
+  const [bare] = board('zk', JSON.stringify([{ ...parse(saved('zk'))[0], est_nock_per_day: undefined, est_usd_per_day: undefined }]));
+  assert.deepEqual([nock(bare.nock), usd(bare.usd), wait(bare.days)], ['–', '–', '–']);
+});
+
+test('rounding is to nearest, and carries into the next letter', () => {
+  assert.deepEqual([999.4, 999.6, 999_499, 999_500, 1e6, 12_345, 1.004e15].map(rate),
+    ['999', '1.00k', '999k', '1.00M', '1.00M', '12.3k', '1.00P']);
+  assert.deepEqual([99.94, 99.96, 1234.5].map(nock), ['99.9', '100', '1,235']);
+  assert.deepEqual([0.02, 0.5, 1.9, 2, 729, 731, 36_600, 4.4e8].map(wait),
+    ['29 min', '12 hours', '46 hours', '2 days', '729 days', '2 years', '100 years', '1.2 million years']);
+  assert.equal(count(17_179_869_184), '17,179,869,184');
+  assert.equal(clock(1121.567), '1,121.6');
+  assert.equal(day(find(zk, 7).accepted), '13 Nov 2026');
+  assert.equal(spread(zk), '±25%');
+  assert.equal(spread([{ spread: 0.5 }, { spread: 0.25 }]), '±25 to 50%');
+});
