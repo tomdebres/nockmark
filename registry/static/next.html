@@ -15,13 +15,97 @@
 <header>
   <h1><a href="#">nockmark</a></h1>
   <p>nockchain mining benchmarks, unofficial</p>
-  <nav aria-label="Main"><a href="#runs">runs</a> <a href="/api">api</a></nav>
+  <nav aria-label="Main"><a href="#runs">runs</a> <a href="#hardware">hardware</a>
+    <a href="#difficulty">difficulty</a> <a href="#method">method</a> <a href="#submit">submit</a>
+    <a href="/api">api</a></nav>
 </header>
 <main id="main" tabindex="-1">
   <noscript><p>This page draws its runs with JavaScript. They are also in the JSON:
     <a href="/leaderboard?track=zk">zk</a>, <a href="/leaderboard?track=ai">ai</a>.</p></noscript>
   <section id="run"></section>
+  <section id="second"><h2>one second</h2></section>
   <section id="runs"><h2>zk runs</h2></section>
   <section id="ai"><h2>ai runs</h2></section>
+  <section id="hardware"><h2>hardware</h2></section>
+  <section id="difficulty"><h2>difficulty</h2></section>
+
+  <section id="method">
+    <h2>method</h2>
+    <ol class="steps">
+      <li><b>1 server</b> Issues a random challenge. The clock starts.</li>
+      <li><b>2 machine</b> Searches until 16 answers meet the target. Proves each one.</li>
+      <li><b>3 server</b> Verifies the 16 proofs. The clock stops.</li>
+      <li><b>4 server</b> Rate = 16 × expected work per win ÷ time.</li>
+    </ol>
+    <dl class="notes">
+      <div><dt>verified</dt><dd>16 × expected attempts per win ÷ server time. The time includes
+        proving and sending, which lower the rate. Luck moves a run either way: one standard
+        deviation is about 25%.</dd></div>
+      <div><dt>attempts ÷ time</dt><dd>The client counts up from 0, so its last winning number
+        gives its attempts. The server doesn’t check that.</dd></div>
+      <div><dt>est.</dt><dd>Verified rate × reward ÷ difficulty, at the current price. Before
+        electricity, unless it says after, and before hardware.</dd></div>
+      <div><dt>reported</dt><dd>Sent by the machine. Not checked.</dd></div>
+      <div><dt>units</dt><dd>hashes/s counts Tip5 hashes. MAC/s counts multiply-accumulates or
+        their equivalent.</dd></div>
+    </dl>
+  </section>
+
+  <!-- Without the script all four ways are listed; with it, a button picks one. -->
+  <section id="submit">
+    <h2>submit <span><a href="https://github.com/tomdebres/nockmark/tree/main/tock">toolchain</a></span></h2>
+    <div class="way">
+      <h3>any computer · zk</h3>
+      <pre>git clone https://github.com/tomdebres/nockmark
+cd nockmark/tock
+cargo build --release
+./target/release/tock zk-bench --kernel assets/miner.jam \
+  --submit https://nockmark.xyz</pre>
+      <p>Build miner.jam first: see toolchain. About 20 minutes on an M1 Max once built. No
+        account needed.</p>
+    </div>
+    <div class="way">
+      <h3>nvidia · zk</h3>
+      <pre>git clone https://github.com/tomdebres/nockmark
+cd nockmark/tock
+ZK_POW_CUDA_ARCH=120 cargo build --release --features zk-gpu
+./target/release/tock zk-bench --kernel assets/miner.jam --gpu \
+  --submit https://nockmark.xyz</pre>
+      <p>Build miner.jam first: see toolchain. 120 is a 50-series card. Use 89 for a 40-series, 86
+        for a 30-series. The card searches; the processor builds the proofs.</p>
+    </div>
+    <div class="way">
+      <h3>nvidia 50-series · ai</h3>
+      <pre>git clone https://github.com/tomdebres/nockmark
+cd nockmark/tock
+AI_POW_CUDA_ARCH=compute_120 AI_POW_CUDA_CODE=sm_120 \
+  cargo build --release --features gpu
+./target/release/tock ai-bench --statement dense-peak --gpu \
+  --submit https://nockmark.xyz</pre>
+      <p>We have run this only on an RTX 5090.</p>
+    </div>
+    <div class="way">
+      <h3>nvidia 30/40-series · ai</h3>
+      <pre>git clone https://github.com/tomdebres/nockmark
+cd nockmark/tock
+AI_POW_CUDA_ARCH=compute_89 AI_POW_CUDA_CODE=sm_89 \
+  cargo build --release --features gpu
+./target/release/tock ai-bench --statement canonical-moe --gpu \
+  --submit https://nockmark.xyz</pre>
+      <p>89 is a 40-series card. Use 86 in both places for a 30-series.</p>
+    </div>
+  </section>
 </main>
+<footer>
+  <p><span id="unranked"></span>Not affiliated with Nockchain or Logos. The prover and the GPU
+    kernels are their <a href="https://github.com/nockchain/nockchain">open-source work</a>. Not
+    investment advice.</p>
+  <ul>
+    <li><a href="https://github.com/tomdebres/nockmark/blob/main/docs/writeups/2026-11-13-which-puzzle-should-this-card-mine.md">write-up, 13 nov 2026</a></li>
+    <li><a href="https://github.com/tomdebres/nockmark">source</a></li>
+    <li><a href="/leaderboard?track=zk">zk.json</a></li>
+    <li><a href="/leaderboard?track=ai">ai.json</a></li>
+    <li><a href="/economics">economics.json</a></li>
+  </ul>
+</footer>
 </html>

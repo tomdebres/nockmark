@@ -71,7 +71,7 @@ header {
 header h1 { font-size: inherit; font-weight: 500; }
 header p { color: var(--dim); margin-right: auto; }
 header h1 a { text-decoration: none; }
-header nav { display: flex; gap: 0 24px; }
+header nav { display: flex; flex-wrap: wrap; gap: 0 24px; }
 header nav a { display: inline-block; padding: 6px 0; text-decoration: none; }
 header nav a:hover { text-decoration: underline; }
 
@@ -88,6 +88,10 @@ h2 {
   font-weight: 500;
 }
 h2 span { color: var(--dim); font-weight: 400; }
+h3 { color: var(--dim); font-size: 13px; font-weight: 400; }
+small { display: block; color: var(--dim); font-size: 13px; line-height: 1.45; }
+canvas { display: block; }
+ul, ol { list-style: none; }
 
 .dim { color: var(--dim); }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -106,6 +110,7 @@ button:hover { border-color: var(--ink); background: var(--ink); color: var(--bg
 input::placeholder { color: var(--dim); opacity: 1; }
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 20px 0; color: var(--dim); }
 .bar button, .bar input { color: var(--ink); }
+.bar button:hover { color: var(--bg); }
 
 /* The run at the top. */
 #run { padding-top: 28px; }
@@ -132,8 +137,6 @@ input::placeholder { color: var(--dim); opacity: 1; }
 .figures dd { line-height: 1.45; overflow-wrap: anywhere; }
 
 .field { position: relative; }
-.field canvas, .fields canvas { display: block; }
-.field ol { list-style: none; }
 /* field.js sets each label's place, and counts on this height. */
 .field li {
   position: absolute;
@@ -160,10 +163,6 @@ input::placeholder { color: var(--dim); opacity: 1; }
 .under i.win { background: var(--ink); }
 .under i.expected { border: 1px solid var(--dim); }
 .under details { flex-basis: 100%; }
-.under summary { width: max-content; padding: 6px 0; cursor: pointer; }
-.under details table { max-width: 560px; margin-bottom: 12px; color: var(--ink); }
-.under details :is(th, td) { padding: 4px 0 4px 16px; font-size: 13px; white-space: normal; }
-.under details :is(th, td).l { padding-left: 0; }
 @media (prefers-reduced-motion: reduce) { .replay { display: none; } }
 
 .reported { margin-top: 6px; color: var(--dim); font-size: 13px; overflow-wrap: anywhere; }
@@ -176,7 +175,6 @@ input::placeholder { color: var(--dim); opacity: 1; }
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 32px 24px;
   margin-bottom: 44px;
-  list-style: none;
 }
 .fields a { display: block; font-size: 13px; line-height: 1.45; text-decoration: none; overflow-wrap: anywhere; }
 .fields canvas { margin-bottom: 12px; }
@@ -195,13 +193,82 @@ th, td {
 }
 th { color: var(--dim); font-size: 13px; line-height: 1.4; vertical-align: bottom; }
 :is(th, td).l { padding-left: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
-.board small { display: block; color: var(--dim); font-size: 13px; line-height: 1.45; }
 .board .rate { font-size: 18px; line-height: 1.2; }
 .board .share { width: 20%; padding-left: 36px; }
 .share i { display: block; min-width: 1px; height: 3px; background: var(--ink); transform: translateY(-4px); }
 .board tbody tr:hover td { background: color-mix(in srgb, var(--ink) 5%, transparent); }
 
+/* What a drawing shows, as a table. */
+details { color: var(--dim); font-size: 13px; }
+summary { width: max-content; padding: 6px 0; cursor: pointer; }
+details table { max-width: 560px; margin-bottom: 12px; color: var(--ink); }
+details :is(th, td) { padding: 4px 0 4px 16px; font-size: 13px; white-space: normal; }
+details :is(th, td).l { padding-left: 0; }
+
+/* One second of each machine. */
+.title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 24px;
+  margin-bottom: 20px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ink);
+}
+.title h2 { margin: 0; padding: 0; border: 0; }
+.seconds h3 { margin: 26px 0 4px; }
+.seconds li { overflow-wrap: anywhere; }
+.seconds > ul > li, .slow {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 24px;
+  padding: 11px 0;
+}
+.slow { margin-top: 14px; }
+.slow h3 { margin: 0; line-height: inherit; }
+.slow ul { display: flex; flex-wrap: wrap; gap: 8px 36px; }
+
+/* What the hardware earns. */
+.earnings th { white-space: normal; }
+.bar input[type="number"] { width: 6.5em; min-height: 32px; margin: 0 6px; padding: 4px 8px; text-align: right; }
+.bar label { color: var(--ink); }
+.note, .way p { max-width: 72ch; margin-top: 20px; color: var(--dim); }
+
+/* Difficulty by day. */
+.now { display: flex; flex-wrap: wrap; gap: 14px 44px; margin-bottom: 28px; }
+.now dt { color: var(--dim); font-size: 13px; }
+.days { position: relative; margin-bottom: 12px; padding-bottom: 26px; }
+.days span { position: absolute; bottom: 0; color: var(--dim); font-size: 13px; }
+
+.steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 28px; }
+.steps b { display: block; color: var(--dim); font-weight: 400; }
+.notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 28px; margin-top: 44px; }
+.notes dd { color: var(--dim); }
+
+.way + .way { margin-top: 44px; }
+.way h3 { margin-bottom: 8px; }
+button[aria-pressed="true"], .bar button[aria-pressed="true"] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--bg);
+}
+pre { overflow-x: auto; padding: 22px 24px; border: 1px solid var(--hair); font: inherit; line-height: 1.75; }
+
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 48px;
+  margin-top: 120px;
+  padding: 20px var(--pad) 64px;
+  border-top: 1px solid var(--ink);
+  color: var(--dim);
+}
+footer p { max-width: 64ch; margin-right: auto; }
+footer ul { display: flex; flex-wrap: wrap; gap: 0 24px; }
+footer li a { display: inline-block; padding: 3px 0; color: var(--ink); }
+
 @media (max-width: 1080px) {
+  .earnings :is(th, td):not(.l) { padding-left: 14px; }
   .head { grid-template-columns: minmax(0, 1fr); gap: 22px; }
   .fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
@@ -217,6 +284,8 @@ th { color: var(--dim); font-size: 13px; line-height: 1.4; vertical-align: botto
   .field li:not(.expected) { display: none; }
   .field li.expected { right: auto; padding: 0 5px; background: var(--bg); font-size: 12px; }
   .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .seconds > ul > li, .slow { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .steps, .notes { grid-template-columns: minmax(0, 1fr); gap: 18px; }
 
   /* Each row of a board becomes a list of its cells. */
   .board, .board tbody { display: block; }
