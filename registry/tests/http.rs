@@ -152,24 +152,29 @@ fn asset_paths(text: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn next_page_loads_only_hashed_files_of_ours() {
+async fn new_pages_load_only_hashed_files_of_ours() {
     let _guard = test_lock().lock().await;
     let app = nockmark_registry::http::router(state().await);
 
-    let (status, headers, body) = get_raw(&app, "/next").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers["content-type"], "text/html; charset=utf-8");
-    assert_eq!(headers["cache-control"], "no-cache");
-    assert_eq!(headers["x-robots-tag"], "noindex");
-    let policy = headers["content-security-policy"].to_str().unwrap();
-    assert!(policy.starts_with("default-src 'none'; script-src 'self'; "), "{policy}");
-    assert!(!policy.contains("unsafe") && !policy.contains("http"), "{policy}");
-    let html = String::from_utf8(body).unwrap();
-    // The policy refuses both, so either would be dead on arrival.
-    assert!(!html.contains("<style") && !html.contains("<script>"));
+    let mut queue = Vec::new();
+    for page in ["/next", "/next/api"] {
+        let (status, headers, body) = get_raw(&app, page).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(headers["content-type"], "text/html; charset=utf-8", "{page}");
+        assert_eq!(headers["cache-control"], "no-cache", "{page}");
+        assert_eq!(headers["x-robots-tag"], "noindex", "{page}");
+        let policy = headers["content-security-policy"].to_str().unwrap();
+        assert!(policy.starts_with("default-src 'none'; script-src 'self'; "), "{page}: {policy}");
+        assert!(!policy.contains("unsafe") && !policy.contains("http"), "{page}: {policy}");
+        let html = String::from_utf8(body).unwrap();
+        // The policy refuses all three, so any would be dead on arrival.
+        for inline in ["<style", "<script>", " style="] {
+            assert!(!html.contains(inline), "{page}: {inline}");
+        }
+        queue.extend(asset_paths(&html));
+    }
 
-    // Follow every address from the page through the files it names.
-    let mut queue = asset_paths(&html);
+    // Follow every address from the pages through the files they name.
     let mut seen = std::collections::BTreeMap::new();
     while let Some(path) = queue.pop() {
         if seen.contains_key(&path) {
@@ -233,6 +238,301 @@ async fn next_page_leaves_the_current_pages_alone() {
             "{path}"
         );
         assert!(!String::from_utf8(body).unwrap().contains("/next"), "{path}");
+    }
+}
+
+/// The new API page as written, cut at each `<section id="…">`.
+fn api_sections() -> std::collections::BTreeMap<&'static str, &'static str> {
+    include_str!("../static/next-api.html")
+        .split("<section id=\"")
+        .skip(1)
+        .map(|s| s.split_once('"').unwrap())
+        .collect()
+}
+
+/// The text between each `open` and the `close` after it.
+fn between<'a>(text: &'a str, open: &str, close: &str) -> Vec<&'a str> {
+    text.split(open).skip(1).map(|s| s.split(close).next().unwrap()).collect()
+}
+
+/// The field names a piece of the page lists: the `<code>`s of its `<dt>`s.
+fn listed(text: &str) -> std::collections::BTreeSet<String> {
+    between(text, "<dt>", "</dt>")
+        .into_iter()
+        .flat_map(|dt| between(dt, "<code>", "</code>"))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn keys(v: &serde_json::Value) -> std::collections::BTreeSet<String> {
+    v.as_object().unwrap_or_else(|| panic!("not an object: {v}")).keys().cloned().collect()
+}
+
+/// Every address on the new API page answers, and every answer has exactly the
+/// fields the page lists for it: none made up, none left out.
+#[tokio::test]
+async fn api_page_lists_the_fields_the_server_answers_with() {
+    use nockmark_registry::proving::Proving;
+    let _guard = test_lock().lock().await;
+    let page = api_sections();
+    let st = state().await;
+    let mut p = econ_seed();
+    p.difficulty_observed_at = Some(1);
+    p.difficulty_source = Some("https://example.test".into());
+    p.difficulty_tip_timestamp = Some(1);
+    p.block_reward_observed_at = Some(1);
+    p.ai = Some(nockmark_registry::economics::AiDifficulty {
+        mac_equiv_per_block: AI_ANCHOR_MAC_EQUIV_PER_BLOCK,
+        target: Some("0".into()),
+        source: "https://example.test".into(),
+        observed_at: 1,
+        tip_timestamp: Some(1),
+    });
+    p.price = Some(nockmark_registry::economics::NockPrice {
+        usd: 0.01,
+        source: "https://example.test".into(),
+        observed_at: 1,
+    });
+    *st.econ.write().await = Some(p);
+    // Run 1 of each track, and run 0 from before the tracks.
+    seed_zk_run(&st, 31, NEW_ERA_MS, 4_000, Proving::Pipelined).await;
+    seed_ai_run(&st).await;
+    let old = st.kernel.lock().await.mint_challenge().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    st.kernel.lock().await.submit_run(old, "hw", "v", 2, 1).await.unwrap().unwrap();
+    let app = nockmark_registry::http::router(st);
+
+    // The two boards. A ZK row from before block 147,500 has a list of its own.
+    let (now, before) = page["zk-runs"].split_once("<dl class=\"keys old\">").unwrap();
+    let (_, zk) = get_json(app.clone(), "/leaderboard?track=zk").await;
+    assert_eq!((&zk[0]["rules"], &zk[1]["rules"]), (&"anthropos".into(), &"pre-anthropos".into()));
+    assert_eq!(listed(now), keys(&zk[0]));
+    assert_eq!(listed(before), keys(&zk[1]));
+    let (_, ai) = get_json(app.clone(), "/leaderboard?track=ai").await;
+    assert_eq!(listed(page["ai-runs"]), keys(&ai[0]));
+    let (_, untracked) = get_json(app.clone(), "/leaderboard").await;
+    assert_eq!(untracked, zk, "without `track` the answer is the same");
+    // One run: the same row, by track.
+    for (path, row) in [("/runs/1?track=zk", &zk[0]), ("/runs/1?track=ai", &ai[0]), ("/runs/0", &zk[1])] {
+        let (status, one) = get_json(app.clone(), path).await;
+        assert_eq!((status, &one), (StatusCode::OK, row), "{path}");
+    }
+    let (status, none) = get_json(app.clone(), "/runs/99?track=zk").await;
+    assert_eq!((status, none), (StatusCode::NOT_FOUND, serde_json::Value::Null));
+
+    let (_, econ) = get_json(app.clone(), "/economics?zk_hashes_per_sec=1&mac_per_sec=1").await;
+    assert_eq!(listed(page["economics"]), keys(&econ));
+    let (_, retired) = get_json(app.clone(), "/economics?pps=1").await;
+    assert!(page["economics"].contains("<code>pps_note</code>") && retired["pps_note"].is_string());
+    let (_, history) = get_json(app.clone(), "/economics/history").await;
+    assert_eq!(listed(page["history"]), keys(&history));
+
+    // The challenges. `params` is spelled out where it is described.
+    let (_, zk) = post_json(app.clone(), "/challenge?track=zk", serde_json::json!({})).await;
+    assert_eq!(listed(page["zk-challenge"]), keys(&zk));
+    let (mut answered, mut params) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    for statement in ["dense", "canonical-moe", "dense-peak"] {
+        let path = format!("/challenge?track=ai&attempts=4096&statement={statement}");
+        let (status, ch) = post_json(app.clone(), &path, serde_json::json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{statement}: {ch}");
+        assert!(page["ai-challenge"].contains(ch["nonce_rule"].as_str().unwrap()), "{statement}");
+        answered.extend(keys(&ch));
+        params.extend(keys(&ch["params"]));
+    }
+    assert_eq!(listed(page["ai-challenge"]), answered);
+    let shape = page["ai-challenge"].split_once("<dt><code>params</code></dt>").unwrap().1;
+    let shape = shape.split("</dd>").next().unwrap();
+    for name in params {
+        assert!(shape.contains(&format!("<code>{name}</code>")), "params.{name}");
+    }
+}
+
+/// The new API page's examples and the addresses in its headings, sent to the
+/// router: each is one the server has.
+#[tokio::test]
+async fn api_page_examples_and_links_work() {
+    let _guard = test_lock().lock().await;
+    let st = state().await;
+    *st.econ.write().await = Some(econ_seed());
+    seed_zk_run(&st, 31, NEW_ERA_MS, 4_000, nockmark_registry::proving::Proving::Pipelined).await;
+    let app = nockmark_registry::http::router(st);
+    let html = include_str!("../static/next-api.html").replace("&amp;", "&");
+
+    let mut tried = std::collections::BTreeSet::new();
+    for line in between(&html, "curl ", "</pre>") {
+        let path = line.split("https://nockmark.xyz").nth(1).unwrap().trim_end_matches('\'');
+        let status = if line.starts_with("-X POST") {
+            post_json(app.clone(), path, serde_json::json!({})).await.0
+        } else {
+            get_raw(&app, path).await.0
+        };
+        assert_eq!(status, StatusCode::OK, "{line}");
+        tried.insert(path.split(['?', '&']).next().unwrap().to_owned());
+    }
+    assert_eq!(tried.len(), 5, "{tried:?}");
+
+    // Each address in the list at the top heads a section, and exists: a GET
+    // answers 200, and a run with no body is refused by its handler.
+    let listed = between(&html, "<li><a href=\"#", "</a>");
+    assert_eq!(listed.len(), 9);
+    for item in listed {
+        let (id, address) = item.split_once("\"><i>").unwrap();
+        let address = address.replace("</i>", "");
+        assert!(html.contains(&format!("<section id=\"{id}\">\n    <h2>{address} <span>")), "{address}");
+        let (method, path) = address.split_once(' ').unwrap();
+        let path = path.replace(":id", "1?track=zk");
+        if method == "GET" {
+            assert_eq!(get_raw(&app, &path).await.0, StatusCode::OK, "{address}");
+        } else {
+            let (status, body) = post_json(app.clone(), &path, serde_json::json!({})).await;
+            let refused = body["error"].as_str().is_some_and(|e| e.starts_with("bad submission body"));
+            assert!(status == StatusCode::OK || refused, "{address}: {status} {body}");
+        }
+    }
+
+    // Every link within the site, on both new pages, leads somewhere.
+    for page in [include_str!("../static/next.html"), include_str!("../static/next-api.html")] {
+        for href in between(page, "href=\"", "\"") {
+            let (path, id) = href.split_once('#').unwrap_or((href, ""));
+            let target = if path.is_empty() {
+                page.to_owned()
+            } else if path.starts_with('/') && !path.starts_with("/assets/") {
+                let (status, _, body) = get_raw(&app, path).await;
+                assert_eq!(status, StatusCode::OK, "{href}");
+                String::from_utf8(body).unwrap()
+            } else {
+                continue;
+            };
+            assert!(id.is_empty() || target.contains(&format!("id=\"{id}\"")), "{href}");
+        }
+    }
+}
+
+/// A run is refused without any field the new API page asks for, unless the page
+/// calls it optional, and taken as far as its challenge with just those.
+#[tokio::test]
+async fn api_page_lists_the_fields_a_run_needs() {
+    let _guard = test_lock().lock().await;
+    let page = api_sections();
+    let mut st = state().await;
+    // More POSTs than one address may send in a minute.
+    st.limiter = std::sync::Arc::new(nockmark_registry::ratelimit::RateLimiter::new(
+        100,
+        std::time::Duration::from_secs(60),
+    ));
+    let app = nockmark_registry::http::router(st);
+    let win = |n: u64| serde_json::json!({ "extranonce": n, "cert_b64": "" });
+    let wins: Vec<_> = (0..nockmark_registry::aipow::k_from_env()).map(win).collect();
+    for (id, path, body) in [
+        ("zk-run", "/run?track=zk", serde_json::json!({
+            "nonce": "1", "hardware": "hw", "prover_version": "v", "grind_elapsed_ms": 1,
+            "proving": "serial", "proofs": ["", ""],
+        })),
+        ("ai-run", "/run?track=ai", serde_json::json!({
+            "nonce": "1", "hardware": "hw", "prover_version": "v", "grind_elapsed_ms": 1,
+            "proving": "serial", "statement": "dense", "wins": wins,
+        })),
+    ] {
+        assert_eq!(listed(page[id]), keys(&body), "{path}");
+        for name in keys(&body) {
+            let mut less = body.clone();
+            less.as_object_mut().unwrap().remove(&name);
+            let (status, answer) = post_json(app.clone(), path, less).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            let optional = page[id].contains(&format!("<code>{name}</code></dt><dd>optional: "));
+            let expected = if optional { "unknown-nonce".into() } else { format!("missing field `{name}`") };
+            assert!(answer["error"].as_str().unwrap().contains(&expected), "{path} {name}: {answer}");
+        }
+    }
+}
+
+/// The limits and names the new API page quotes are the ones in the code.
+#[test]
+fn api_page_quotes_the_limits_in_the_code() {
+    use nockmark_registry::{aipow, aipow_moe, economics, http, proving, zkv5};
+    use tock::{aipow as ai, aipow_moe as moe, aipow_peak as peak, zkv5 as zk};
+    let page = api_sections();
+    let pow2 = |n: u64| {
+        assert!(n.is_power_of_two(), "{n}");
+        let digits = n.ilog2().to_string();
+        let sup = |c: char| "⁰¹²³⁴⁵⁶⁷⁸⁹".chars().nth(c.to_digit(10).unwrap() as usize).unwrap();
+        format!("2{}", digits.chars().map(sup).collect::<String>())
+    };
+    let commas = |n: u64| {
+        let s = n.to_string();
+        let cut = |(i, c): (usize, char)| if i > 0 && (s.len() - i) % 3 == 0 { vec![',', c] } else { vec![c] };
+        s.chars().enumerate().flat_map(cut).collect::<String>()
+    };
+    let kib = |bytes: usize| format!("{} KiB", bytes / 1024);
+    // One cell of the table of statements.
+    let cell = |statement: &str, text: String| format!("data-label=\"{statement}\">{text}");
+    let shape = |p: &ai_pow::params::MatmulParams| {
+        format!("{} × {} × {}", commas(p.m.into()), commas(p.k.into()), commas(p.n.into()))
+    };
+    let tiers = |lo, hi| format!("{} to {}", pow2(lo), pow2(hi));
+    let hour = 3_600_000;
+    assert_eq!((zkv5::ZK_V5_WINDOW_MS, aipow::AI_WINDOW_MS), (hour, hour));
+    assert_eq!(http::BODY_LIMIT, 4 << 20);
+    assert_eq!(proving::PIPELINED_CLIENT_SINCE_MS, 1_794_528_000_000); // 2026-11-13 00:00 UTC
+    assert_eq!(aipow::AI_SUBMISSION_BLOB_MAX, aipow_moe::AI_MOE_SUBMISSION_BLOB_MAX);
+    assert_eq!(economics::MINER_SHARE, 0.8);
+
+    for (id, quoted) in [
+        ("zk-runs", vec!["13 November 2026, 00:00 UTC".into()]),
+        ("ai-runs", vec![format!("÷ {}", commas(economics::MAC_EQUIV_PER_ZK_ATTEMPT as u64))]),
+        ("economics", vec![
+            format!("<dd>{}, the ideal", economics::block_time_secs()),
+            format!("<dd>{}, the ideal", economics::ai_block_time_secs()),
+            commas(economics::MAC_EQUIV_PER_ZK_ATTEMPT as u64),
+            "80%".into(),
+        ]),
+        ("zk-challenge", vec![
+            "lasts 1 hour".into(),
+            format!("from {}", tiers(zk::ZK_ATTEMPTS_MIN, zk::ZK_ATTEMPTS_MAX)),
+            format!("is {} if left out", pow2(zk::ZK_ATTEMPTS_DEFAULT)),
+            zk::ZK_V5_COMMITMENT_RULE.into(),
+            zk::ZK_V5_NONCE_RULE.into(),
+            String::from_utf8(zk::ZK_V5_CHALLENGE_DOMAIN.into()).unwrap(),
+            format!("<dd>{} and {}</dd>", zk::ZK_V5_POW_LEN, zk::ZK_V5_PROOF_VERSION),
+        ]),
+        ("zk-run", vec![kib(zkv5::ZK_PROOF_JAM_MAX), format!("length {}", zk::ZK_V5_POW_LEN)]),
+        ("ai-challenge", vec![
+            String::from_utf8(aipow::AI_CHALLENGE_DOMAIN.into()).unwrap(),
+            cell("dense", shape(&ai::AI_PARAMS)),
+            cell("canonical-moe", shape(&moe::AI_MOE_PARAMS)),
+            cell("dense-peak", shape(&peak::AI_PEAK_PARAMS)),
+            cell("dense", format!("{}, {1} × {1}<", ai::AI_PARAMS.noise_rank, ai::AI_PARAMS.tile)),
+            cell("canonical-moe", format!("{}, {1} × {1}<", moe::AI_MOE_PARAMS.noise_rank, moe::AI_MOE_PARAMS.tile)),
+            cell("dense-peak", format!("{}, {1} × {1}<", peak::AI_PEAK_PARAMS.noise_rank, peak::AI_PEAK_PARAMS.tile)),
+            cell("canonical-moe", format!("hw {}, e {}, top_k {}", moe::AI_MOE_HW, moe::AI_MOE_E, moe::AI_MOE_TOP_K)),
+            cell("dense", ai::AI_NONCE_RULE.into()),
+            cell("canonical-moe", moe::AI_MOE_NONCE_RULE.into()),
+            cell("dense-peak", peak::AI_PEAK_NONCE_RULE.into()),
+            cell("dense-peak", format!("extranonce × {} + tile, where tile = row × {} + column",
+                pow2(peak::PEAK_TICKETS_PER_EXTRANONCE), commas(peak::PEAK_TILE_COLS))),
+            cell("canonical-moe", format!("jackpot ≤ target × {}<", pow2(moe::MAC_EQUIV_PER_MOE_ATTEMPT as u64))),
+            cell("dense-peak", format!("jackpot ≤ target × {}<", pow2(peak::MAC_EQUIV_PER_PEAK_ATTEMPT as u64))),
+            cell("dense", format!("{} MAC", pow2(ai::MAC_EQUIV_PER_ATTEMPT as u64))),
+            cell("canonical-moe", format!("{} MAC", pow2(moe::MAC_EQUIV_PER_MOE_ATTEMPT as u64))),
+            cell("dense-peak", format!("{} MAC", pow2(peak::MAC_EQUIV_PER_PEAK_ATTEMPT as u64))),
+            cell("dense", tiers(ai::AI_ATTEMPTS_MIN, ai::AI_ATTEMPTS_MAX)),
+            cell("canonical-moe", tiers(ai::AI_ATTEMPTS_MIN, ai::AI_ATTEMPTS_MAX)),
+            cell("dense-peak", tiers(peak::AI_PEAK_ATTEMPTS_MIN, peak::AI_PEAK_ATTEMPTS_MAX)),
+            cell("dense", "1 hour".into()),
+            cell("canonical-moe", "1 hour".into()),
+            cell("dense-peak", format!("{} hours", peak::AI_PEAK_WINDOW_MS / hour)),
+        ]),
+        ("ai-run", vec![
+            format!("{} at most", kib(aipow::AI_SUBMISSION_BLOB_MAX)),
+            format!("{} for <code>dense-peak</code>", kib(peak::AI_PEAK_SUBMISSION_BLOB_MAX)),
+        ]),
+        ("errors", vec!["over 4 MiB".into()]),
+    ] {
+        // As a reader sees it: the source breaks its lines anywhere.
+        let text = page[id].split_whitespace().collect::<Vec<_>>().join(" ");
+        for q in quoted {
+            assert!(text.contains(&q), "{id}: {q}");
+        }
     }
 }
 

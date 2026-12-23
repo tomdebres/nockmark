@@ -1,5 +1,6 @@
-//! The new home page and the files it loads. The page is at `/next`, unlinked
-//! and kept out of search engines, while `http` still serves today's pages.
+//! The new pages and the files they load. The home page is at `/next` and the
+//! API reference at `/next/api`. Only they link to each other, and both are kept
+//! out of search engines, while `http` still serves today's pages.
 //!
 //! The files are a fixed list compiled into the binary. Each is served at
 //! `/assets/<name>.<hash of its contents>.<ext>`, so a browser may keep it for a
@@ -68,8 +69,10 @@ static ASSETS: LazyLock<Vec<Asset>> = LazyLock::new(|| {
     assets
 });
 
-static NEXT: LazyLock<String> =
+static HOME: LazyLock<String> =
     LazyLock::new(|| link(include_str!("../static/next.html"), &ASSETS));
+static API: LazyLock<String> =
+    LazyLock::new(|| link(include_str!("../static/next-api.html"), &ASSETS));
 
 /// `text` with each asset's plain address replaced by the one it is served at.
 fn link(text: &str, assets: &[Asset]) -> String {
@@ -80,18 +83,19 @@ fn link(text: &str, assets: &[Asset]) -> String {
 
 pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
-        .route("/next", get(next_page))
+        .route("/next", get(|| async { page(&HOME) }))
+        .route("/next/api", get(|| async { page(&API) }))
         .route("/assets/:name", get(asset))
 }
 
-async fn next_page() -> impl IntoResponse {
+fn page(html: &'static str) -> impl IntoResponse {
     (
         [
             (header::CONTENT_SECURITY_POLICY, POLICY),
             (header::CACHE_CONTROL, "no-cache"),
             (HeaderName::from_static("x-robots-tag"), "noindex"),
         ],
-        Html(NEXT.as_str()),
+        Html(html),
     )
 }
 

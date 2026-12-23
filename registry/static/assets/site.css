@@ -73,7 +73,7 @@ header p { color: var(--dim); margin-right: auto; }
 header h1 a { text-decoration: none; }
 header nav { display: flex; flex-wrap: wrap; gap: 0 24px; }
 header nav a { display: inline-block; padding: 6px 0; text-decoration: none; }
-header nav a:hover { text-decoration: underline; }
+header nav a:hover, header nav a[aria-current] { text-decoration: underline; }
 
 section { padding: 0 var(--pad); }
 section + section { margin-top: 112px; }
@@ -254,6 +254,66 @@ button[aria-pressed="true"], .bar button[aria-pressed="true"] {
 }
 pre { overflow-x: auto; padding: 22px 24px; border: 1px solid var(--hair); font: inherit; line-height: 1.75; }
 
+/* The API reference: every address, then what each takes and answers. */
+.index { margin-top: 20px; }
+.index li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 32px;
+  border-bottom: 1px solid var(--hair);
+}
+.index a {
+  flex: 1;
+  padding: 9px 0;
+  font-size: clamp(17px, 2vw, 30px);
+  line-height: 1.3;
+  letter-spacing: -.02em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.index a:hover { text-decoration: underline; text-decoration-thickness: 1px; }
+.index i { display: inline-block; width: 5ch; color: var(--dim); font-style: normal; }
+.index span { color: var(--dim); }
+
+.doc {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 28px 64px;
+  align-items: start;
+}
+.doc p, .doc li { max-width: 68ch; color: var(--dim); }
+.doc p + *, .doc ul + *, .doc ol + * { margin-top: 14px; }
+.doc li { position: relative; padding-left: 3ch; }
+.doc li::before { position: absolute; left: 0; color: var(--dim); content: "–"; }
+.doc ol { counter-reset: check; }
+.doc ol li::before { counter-increment: check; content: counter(check); }
+.doc pre { margin-top: 22px; padding: 16px 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.doc b, .kinds thead th { font-weight: 500; }
+code { color: var(--ink); font: inherit; overflow-wrap: anywhere; }
+.doc :is(b, p a) { color: var(--ink); }
+/* What an address does stays beside a longer list of its fields. */
+@media (min-height: 800px) { .doc > :first-child { position: sticky; top: 24px; } }
+
+.keys { border-top: 1px solid var(--hair); }
+.doc h3 { margin-bottom: 8px; }
+.keys + h3 { margin-top: 32px; }
+.keys > div {
+  display: grid;
+  grid-template-columns: minmax(0, 38ch) minmax(0, 1fr);
+  gap: 0 28px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--hair);
+}
+.keys dt code { display: block; }
+.keys dd { color: var(--dim); }
+.keys dd a { color: var(--ink); }
+
+.kinds { margin-top: 44px; table-layout: fixed; }
+.kinds :is(th, td).l { padding-left: 28px; line-height: 1.6; vertical-align: baseline; }
+.kinds :is(th, td).l:first-child { width: 19%; padding-left: 0; }
+.kinds thead th { color: var(--ink); font-size: inherit; }
+
 footer {
   display: flex;
   flex-wrap: wrap;
@@ -271,6 +331,8 @@ footer li a { display: inline-block; padding: 3px 0; color: var(--ink); }
   .earnings :is(th, td):not(.l) { padding-left: 14px; }
   .head { grid-template-columns: minmax(0, 1fr); gap: 22px; }
   .fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .doc { grid-template-columns: minmax(0, 1fr); }
+  .doc > :first-child { position: static; }
 }
 /* field.js draws for a phone at the same width. */
 @media (max-width: 820px) {
@@ -304,4 +366,16 @@ footer li a { display: inline-block; padding: 3px 0; color: var(--ink); }
   .board td.share { display: block; grid-column: 1 / -1; width: auto; padding: 8px 0 6px; }
   .board td.share::before { content: none; }
   .share i { transform: none; }
+
+  .index a { flex-basis: 100%; padding: 10px 0 0; }
+  .index span { padding: 0 0 10px; }
+  .keys > div { grid-template-columns: minmax(0, 1fr); }
+
+  /* Each row becomes its heading and a line for each statement. */
+  .kinds, .kinds tbody, .kinds tr, .kinds tbody th { display: block; }
+  .kinds thead { display: none; }
+  .kinds tr { padding: 12px 0; border-bottom: 1px solid var(--hair); }
+  .kinds :is(th, td).l, .kinds :is(th, td).l:first-child { width: auto; padding: 0; border: 0; }
+  .kinds td.l { display: grid; grid-template-columns: 14ch minmax(0, 1fr); gap: 0 14px; }
+  .kinds td.l::before { color: var(--dim); content: attr(data-label); }
 }
