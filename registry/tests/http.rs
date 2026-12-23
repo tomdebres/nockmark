@@ -195,6 +195,8 @@ async fn next_page_loads_only_hashed_files_of_ours() {
             "image/svg+xml",
             "text/css; charset=utf-8",
             "text/javascript; charset=utf-8",
+            "text/javascript; charset=utf-8",
+            "text/javascript; charset=utf-8",
             "text/plain; charset=utf-8",
         ],
         "{seen:?}"
