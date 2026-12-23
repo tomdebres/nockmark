@@ -319,6 +319,7 @@ pub fn router(state: AppState) -> Router {
         .route("/runs/:id", get(run_by_id))
         .route("/economics", get(economics))
         .route("/economics/history", get(economics_history))
+        .merge(crate::site::routes())
         .merge(limited)
         // Explicit request-size bound (M2 carry-forward): k=8 ZK proofs
         // are ~1.2 MiB base64 and k=4 AI cert blobs ~0.8 MiB, so 4 MiB is

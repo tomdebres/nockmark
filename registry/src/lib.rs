@@ -17,6 +17,8 @@ pub mod kernel;
 /// rule that follows from it.
 pub mod proving;
 pub mod ratelimit;
+/// The new home page at `/next`, and the files under `/assets/`.
+pub mod site;
 pub mod verifier;
 /// M7 step 3: the ZK v5 hash-rate track's store, per-win checks and rates.
 pub mod zkv5;

@@ -199,4 +199,5 @@ bug. Please report it privately, not in an issue: see
 ## Licence
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at
-your option, as Nockchain is.
+your option, as Nockchain is. The font in `registry/static/assets/`, Commit
+Mono, is under the [SIL Open Font License 1.1](registry/static/assets/commit-mono-license.txt).
