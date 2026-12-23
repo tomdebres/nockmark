@@ -1,7 +1,9 @@
 # Security
 
-The registry's promise is that a published rate is a lower bound nobody can
-inflate. Anything that breaks that promise is a security bug.
+The registry's promise is that every verified rate is computed from proofs it
+checked, of a challenge it issued, timed on its own clock. Anything that breaks
+that promise is a security bug. Luck isn't one: it moves a run by about 25%
+either way.
 
 ## Reporting
 
