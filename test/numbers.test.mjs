@@ -10,19 +10,27 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 // As a data: URL, so that Node reads the file as a module whatever its version.
 const source = readFileSync(path.join(ROOT, 'registry/static/assets/numbers.js'));
 const {
-  board, clock, count, day, dots, machine, nock, opening, parse, rate, spread, usd, wait,
+  TARIFF, balance, board, clock, count, daily, day, dots, economics, electricity, machine, machines,
+  month, nock, opening, parse, pools, power, rate, roundUp, second, spread, unranked, usd, wait, words,
 } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
 
 const saved = track =>
   readFileSync(path.join(ROOT, `bench-results/econ/2026-11-13-snapshot/leaderboard-${track}.json`), 'utf8');
+const today = readFileSync(path.join(ROOT, 'bench-results/econ/2026-11-13-snapshot/economics.json'), 'utf8');
 const REWARD = 1228.8;
 const zk = board('zk', saved('zk'), REWARD), ai = board('ai', saved('ai'), REWARD);
+const near = (a, b) => assert.ok(Math.abs(a / b - 1) < 1e-9, `${a} is not ${b}`);
 const find = (runs, id) => runs.find(r => r.id === id);
 
 test('only ranked runs, in rank order', () => {
   assert.deepEqual(zk.map(r => [r.rank, r.id]), [[1, 7], [2, 8], [3, 6], [4, 5]]);
   assert.deepEqual(ai.map(r => [r.rank, r.id]), [[1, 12], [2, 13], [3, 14], [4, 10], [5, 15], [6, 11]]);
   assert.deepEqual(board('zk', '[]'), []);
+  for (const track of ['zk', 'ai']) {
+    const rows = JSON.parse(saved(track));
+    assert.equal(unranked(saved(track)), rows.filter(r => r.rank == null).length);
+    assert.ok(unranked(saved(track)) > 0);
+  }
 });
 
 test('verified rate: expected attempts × work ÷ server time, to three figures', () => {
@@ -122,6 +130,106 @@ test('the page opens on the fastest machine, on its run nearest average luck', (
   assert.equal(opening([], []), null);
 });
 
+test('runs of one machine are pooled: all the work over all the time', () => {
+  const r = find(zk, 7), slow = { ...r, id: 71, rate: r.rate / 2, nock: r.nock / 2, seconds: r.seconds * 3 };
+  const [pool, ...rest] = pools([r, slow]);
+  assert.equal(rest.length, 0);
+  // 1 of its time at the full rate and 3 at half is 2.5 ÷ 4 of it.
+  near(pool.rate, r.rate * 0.625);
+  near(pool.nock, r.nock * 0.625);
+  assert.equal(spread([pool]), '±18%'); // 32 wins
+  // One without an estimate leaves the pool without one, not with a lower one.
+  assert.equal(pools([r, { ...slow, nock: null }])[0].nock, null);
+  // The 5090's two AI kernels are not one machine's rate.
+  assert.deepEqual(pools(ai).filter(p => p.name === 'RTX 5090').map(p => [p.statement, rate(p.rate)]),
+    [['dense-peak', '234T'], ['canonical-moe', '151B']]);
+});
+
+test('every machine once, the best paid first, with its fastest AI kernel', () => {
+  assert.deepEqual(machines(zk, ai).map(m => [m.name, m.zk && rate(m.zk.rate), m.ai && rate(m.ai.rate), m.watts]), [
+    ['RTX 5090', '17.3M', '234T', 476],
+    ['RTX 4090', '7.66M', '137B', 450],
+    ['RTX 3090', '6.42M', '62.2B', 308],
+    ['Apple M1 Max', '237k', '193M', null],
+    ['Threadripper PRO 5995WX', null, '31.3B', null],
+  ]);
+  const earned = machines(zk, ai).find(m => m.name === 'RTX 5090');
+  near(earned.zk.nock, find(zk, 7).nock);
+  near(earned.ai.nock, find(ai, 12).nock);
+  // A name a sender chose is only ever looked up as a name.
+  const [odd] = machines([{ ...find(zk, 7), machine: machine('constructor') }], []);
+  assert.deepEqual([odd.name, odd.watts], ['constructor', null]);
+  assert.deepEqual(machines([], []), []);
+});
+
+test('watts and the tariff are the ones we published, and give its electricity', () => {
+  const read = file => readFileSync(path.join(ROOT, file), 'utf8').replace(/\s+/g, ' ');
+  const writeUp = read('docs/writeups/2026-11-13-which-puzzle-should-this-card-mine.md');
+  const cost = name => balance(electricity(machines(zk, ai).find(m => m.name === name).watts, TARIFF));
+  for (const m of machines(zk, ai).filter(m => m.watts)) {
+    assert.match(writeUp, new RegExp(`${m.name.slice(4)} ${m.watts} W `), m.name);
+    assert.match(writeUp, new RegExp(`\\| ${m.name} \\| [\\d.]+ \\| ${cost(m.name)} \\|`), m.name);
+  }
+  assert.deepEqual(['RTX 5090', 'RTX 4090', 'RTX 3090'].map(cost), ['2.07', '1.96', '1.34']);
+  assert.ok(writeUp.includes(`${TARIFF} ¢/kWh`));
+  const [h100] = machines([{ ...find(zk, 7), machine: machine('NVIDIA H100 NVL 94GB · host x') }], []);
+  assert.ok(read('bench-results/gpu/2026-11-15-h100/README.md').includes(`drew ${h100.watts} W on average`));
+});
+
+test('electricity, and what is left after it', () => {
+  assert.equal(electricity(500, 10), 1.2); // 12 kWh a day at 10 cents
+  assert.equal(balance(electricity(476, 0)), '0.00');
+  // No watts, or no price: a dash, never a zero.
+  assert.deepEqual([[null, 18], [476, NaN], [476, -1]].map(([w, c]) => balance(electricity(w, c))), ['–', '–', '–']);
+  assert.deepEqual([-1.8527, 12.345, -0.001, 1234.5].map(balance), ['−1.85', '12.35', '0.00', '1,234.50']);
+});
+
+test('one second: a dot is the same share of a block in both puzzles', () => {
+  const e = economics(today), all = machines(zk, ai);
+  const s = second(all, e, 10000);
+  assert.equal(s.hashes, 2000);
+  near(s.hashes / e.zk, s.macs / e.ai);
+  // 17,325,319.6 ÷ 2,000 and so on, a part of a dot left out.
+  assert.deepEqual(s.zk.map(p => [p.name, p.dots]),
+    [['RTX 5090', 8658], ['RTX 4090', 3829], ['RTX 3090', 3211], ['Apple M1 Max', 118]]);
+  // A dot is 71.6B MAC: the 4090's 137B is 1.9 of them, the 3090's 62.2B under one.
+  assert.equal(rate(s.macs), '71.6B');
+  assert.deepEqual(s.ai.map(p => [p.name, p.dots]), [['RTX 5090', 3262], ['RTX 4090', 1],
+    ['RTX 3090', 0], ['Threadripper PRO 5995WX', 0], ['Apple M1 Max', 0]]);
+  // Fewer, larger dots on a phone.
+  assert.equal(second(all, e, 2000).hashes, 10000);
+  // Without both difficulties nothing says what an AI dot would be.
+  for (const none of [null, { ...e, ai: null }, { ...e, zk: null }]) {
+    const alone = second(all, none, 10000);
+    assert.equal(alone.macs, null);
+    assert.equal(alone.zk[0].dots, 8658);
+    assert.ok(alone.ai.every(p => p.dots === null));
+  }
+});
+
+test('today’s figures, and how old the oldest is', () => {
+  assert.deepEqual(economics(today),
+    { zk: 93723275046539.73, ai: 3.3545904442982526e21, reward: 1228.8, price: 0.01221682, age: 410 });
+  const e = JSON.parse(today), age = change => economics(JSON.stringify({ ...e, ...change })).age;
+  assert.equal(age({ nock_usd_age_secs: 7200 }), 7200);
+  // A price that didn’t load has no age to count; one that doesn’t say its age might be any.
+  assert.equal(age({ nock_usd: undefined, nock_usd_age_secs: undefined }), 410);
+  assert.equal(age({ nock_usd_age_secs: undefined }), null);
+  assert.deepEqual(economics('{}'), { zk: null, ai: null, reward: null, price: null, age: null });
+});
+
+test('difficulty by day: the median of its readings, and days without one kept', () => {
+  const at = (day, hour) => Date.UTC(2026, 9, day, hour) / 1000;
+  assert.deepEqual(daily([[at(1, 0), 5], [at(1, 23), 1], [at(1, 12), 3], [at(4, 6), 10], [at(4, 7), 2]]), [
+    { start: Date.UTC(2026, 9, 1), readings: 3, median: 3 },
+    { start: Date.UTC(2026, 9, 2), readings: 0, median: null },
+    { start: Date.UTC(2026, 9, 3), readings: 0, median: null },
+    { start: Date.UTC(2026, 9, 4), readings: 2, median: 6 },
+  ]);
+  assert.deepEqual(daily([]), []);
+  assert.equal(month(Date.UTC(2026, 11, 1)), 'dec');
+});
+
 test('our own runs are the ones on the list', () => {
   assert.ok([...zk, ...ai].every(r => r.ours));
   const rows = parse(saved('ai')).slice(0, 1).map(row => ({ ...row, id: 16 }));
@@ -146,6 +254,10 @@ test('rounding is to nearest, and carries into the next letter', () => {
   assert.deepEqual([99.94, 99.96, 1234.5].map(nock), ['99.9', '100', '1,235']);
   assert.deepEqual([0.02, 0.5, 1.9, 2, 729, 731, 36_600, 4.4e8].map(wait),
     ['29 min', '12 hours', '46 hours', '2 days', '729 days', '2 years', '100 years', '1.2 million years']);
+  assert.deepEqual([0.9, 1, 1.1, 1732, 2000, 2001, 5001].map(roundUp), [1, 1, 2, 2000, 2000, 5000, 10000]);
+  assert.deepEqual([2000, 1e6, 5e9, 1e12, 2e13].map(words),
+    ['2,000', '1 million', '5 billion', '1 trillion', '20 trillion']);
+  assert.deepEqual([7.225039088157556e21, 9.999e19, null].map(power), ['7.23×10²¹', '1.00×10²⁰', '–']);
   assert.equal(count(17_179_869_184), '17,179,869,184');
   assert.equal(clock(1121.567), '1,121.6');
   assert.equal(day(find(zk, 7).accepted), '13 Nov 2026');
