@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
@@ -313,8 +313,6 @@ pub fn router(state: AppState) -> Router {
         .route("/run", post(submit_run))
         .route_layer(middleware::from_fn_with_state(state.clone(), rate_limit_mw));
     Router::new()
-        .route("/", get(index_page))
-        .route("/api", get(api_page))
         .route("/leaderboard", get(leaderboard))
         .route("/runs/:id", get(run_by_id))
         .route("/zk/:id", get(zk_run_page))
@@ -1093,14 +1091,6 @@ async fn submit_ai_run(
             Json(json!({ "error": format!("ai store error: {e}") })),
         ),
     }
-}
-
-async fn index_page() -> Html<&'static str> {
-    Html(include_str!("../static/index.html"))
-}
-
-async fn api_page() -> Html<&'static str> {
-    Html(include_str!("../static/api.html"))
 }
 
 /// One AI-track board row: the stored run plus the rates computed from it

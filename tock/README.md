@@ -94,8 +94,8 @@ R = 2 proofs' worth of grinding, so the registry's window is k·R·p of grinding
 plus the last win's proof: it recovers kR/(kR + 1) ≈ 97 % of the true hash
 rate at k = 16, and the proof time p still cancels, so that holds on every
 host. `--serial` reproduces the old client (grind all k, then prove them one
-at a time, which recovers R/(R + 1) = 2/3) for comparison; the board labels
-such a row `serial` and ranks it with the rest. A proof that fails gives its
+at a time, which recovers R/(R + 1) = 2/3) for comparison; the JSON labels
+such a row `serial` and the board ranks it with the rest. A proof that fails gives its
 slot back: the grind finds a replacement, and the failed winner is never
 submitted. `--report run.json` writes the run's timeline (each win's found,
 proof start and proof end).
