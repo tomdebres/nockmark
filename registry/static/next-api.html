@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="en-GB">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>nockmark api</title>
+<meta name="description" content="The HTTP API of the Nockmark registry: runs, challenges, difficulty and prices.">
+<link rel="icon" type="image/svg+xml" href="/assets/icon.svg">
+<link rel="stylesheet" href="/assets/site.css">
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header>
+  <h1><a href="/next">nockmark</a> api</h1>
+  <p>nockchain mining benchmarks, unofficial</p>
+  <nav aria-label="Main"><a href="/next#runs">runs</a> <a href="/next#hardware">hardware</a>
+    <a href="/next#difficulty">difficulty</a> <a href="/next#method">method</a> <a href="/next#submit">submit</a>
+    <a href="/next/api" aria-current="page">api</a></nav>
+</header>
+<main id="main" tabindex="-1">
+  <section id="addresses">
+    <p class="dim">JSON over HTTP at https://nockmark.xyz. No account and no key.</p>
+    <ul class="index">
+      <li><a href="#zk-runs"><i>GET</i> /leaderboard?track=zk</a> <span>zk runs</span></li>
+      <li><a href="#ai-runs"><i>GET</i> /leaderboard?track=ai</a> <span>ai runs</span></li>
+      <li><a href="#one-run"><i>GET</i> /runs/:id</a> <span>one run</span></li>
+      <li><a href="#economics"><i>GET</i> /economics</a> <span>difficulty, reward, price</span></li>
+      <li><a href="#history"><i>GET</i> /economics/history</a> <span>zk difficulty over time</span></li>
+      <li><a href="#zk-challenge"><i>POST</i> /challenge?track=zk</a> <span>start a zk run</span></li>
+      <li><a href="#zk-run"><i>POST</i> /run?track=zk</a> <span>send its proofs</span></li>
+      <li><a href="#ai-challenge"><i>POST</i> /challenge?track=ai</a> <span>start an ai run</span></li>
+      <li><a href="#ai-run"><i>POST</i> /run?track=ai</a> <span>send its certificates</span></li>
+    </ul>
+  </section>
+
+  <section id="rate">
+    <h2>verified rate <span>±25% at k = 16</span></h2>
+    <dl class="notes">
+      <div><dt>verified</dt><dd>k wins × expected attempts per win × work per attempt ÷ server time.
+        An attempt is 1 hash on ZK, and 2¹⁶ or 2²¹ MAC on AI.</dd></div>
+      <div><dt>server time</dt><dd>From issuing the challenge to finishing the checks, on the server’s
+        clock. It includes proving and sending, which lower the rate.</dd></div>
+      <div><dt>luck</dt><dd>The sum uses expected attempts, not the number a run took. Luck moves a run
+        either way: one standard deviation is 1/√k of the rate, 25% at k = 16.</dd></div>
+      <div><dt>tier</dt><dd>The expected attempts per win, which the client picks. An easier tier counts
+        less work against the same proving time, so the rate comes out lower. A harder one takes more
+        attempts.</dd></div>
+      <div><dt>names ending in _lb</dt><dd>An old ending, kept because clients read it. The rate is an
+        estimate, not a minimum.</dd></div>
+    </dl>
+  </section>
+
+  <section id="zk-runs">
+    <h2>GET /leaderboard?track=zk <span>zk runs</span></h2>
+    <div class="doc">
+      <div>
+        <p>Every ZK run. Without <code>track</code> the answer is the same. Ranked runs come first, by
+          verified rate, then older ones with no rank:</p>
+        <ul>
+          <li>Runs accepted before 13 November 2026, 00:00 UTC, once there is a newer one. Until then
+            the client proved its wins after the search, not during it.</li>
+          <li>Runs from before block 147,500. They count whole proofs, not hashes.</li>
+        </ul>
+        <p>At the tier <code>tock</code> picks, a run that proves during the search
+          (<code>pipelined</code>) comes out at about 97% of the machine’s search speed at k = 16. One
+          that proves after it (<code>serial</code>) comes out at about two thirds. The label moves no
+          rank: a serial run sent today is ranked with the rest.</p>
+        <pre>curl 'https://nockmark.xyz/leaderboard?track=zk'</pre>
+      </div>
+      <div>
+        <h3>computed or recorded by the server</h3>
+        <dl class="keys">
+          <div><dt><code>id</code></dt><dd>the run’s number on this track</dd></div>
+          <div><dt><code>rank</code></dt><dd>from 1; <code>null</code> on a run with no rank</dd></div>
+          <div><dt><code>verified_zk_hashes_per_sec_lb</code></dt><dd>the verified rate, in Tip5 hashes a
+            second: <code>k</code> × <code>expected_attempts_per_win</code> ÷ server time. Ranks the
+            board</dd></div>
+          <div><dt><code>sigma_frac</code></dt><dd>one standard deviation of luck, as a fraction of the
+            rate: 1/√k</dd></div>
+          <div><dt><code>expected_attempts_per_win</code></dt><dd>the tier: p⁵ ÷ (target + 1) hashes, with
+            p = 2⁶⁴ − 2³² + 1</dd></div>
+          <div><dt><code>server_window_ms</code></dt><dd>server time: <code>submitted_at_ms</code> −
+            <code>issued_at_ms</code></dd></div>
+          <div><dt><code>issued_at_ms</code> <code>submitted_at_ms</code></dt><dd>when the challenge was
+            issued and the run accepted, in Unix milliseconds</dd></div>
+          <div><dt><code>k</code></dt><dd>wins verified</dd></div>
+          <div><dt><code>target</code></dt><dd>what the wins were checked against: five base-p digits,
+            least significant first, as decimal strings</dd></div>
+          <div><dt><code>attempts</code></dt><dd>the tier granted with the challenge</dd></div>
+          <div><dt><code>win_nonces</code></dt><dd>the winning nonces, written like the target,
+            ascending</dd></div>
+          <div><dt><code>nonce</code></dt><dd>the challenge’s 64-bit number. <code>JSON.parse</code> rounds
+            it: read its digits from the text</dd></div>
+          <div><dt><code>rules</code></dt><dd><code>anthropos</code>: a %5 proof, ranked in hashes a
+            second</dd></div>
+          <div><dt><code>est_nock_per_day</code> <code>est_usd_per_day</code></dt><dd>from the verified
+            rate, at the difficulty and price on <a href="/economics">/economics</a>. Left out when the
+            server doesn’t know them</dd></div>
+        </dl>
+        <h3>reported by the machine, not checked</h3>
+        <dl class="keys">
+          <div><dt><code>hardware</code> <code>prover_version</code></dt><dd>names, as sent</dd></div>
+          <div><dt><code>proving</code></dt><dd><code>pipelined</code> or <code>serial</code></dd></div>
+          <div><dt><code>grind_elapsed_ms</code></dt><dd>search time</dd></div>
+          <div><dt><code>grind_zk_hashes_per_sec</code></dt><dd>the same work ÷ that time</dd></div>
+        </dl>
+        <h3>on a run from before block 147,500</h3>
+        <dl class="keys old">
+          <div><dt><code>id</code> <code>nonce</code> <code>hardware</code> <code>prover_version</code>
+            <code>k</code> <code>server_window_ms</code></dt><dd>as above</dd></div>
+          <div><dt><code>rules</code> <code>rank</code></dt><dd><code>pre-anthropos</code>, and always
+            <code>null</code></dd></div>
+          <div><dt><code>proofs_per_sec</code></dt><dd><code>k</code> ÷ server time, in whole proofs a
+            second. Difficulty counts hashes now, so there is no estimate of earnings</dd></div>
+          <div><dt><code>elapsed_ms</code> <code>self_reported_pps</code></dt><dd>the machine’s own time,
+            and <code>k</code> ÷ that</dd></div>
+          <div><dt><code>issued_at</code> <code>submitted_at</code></dt><dd>the server’s clock, as 128-bit
+            @da dates</dd></div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section id="ai-runs">
+    <h2>GET /leaderboard?track=ai <span>ai runs</span></h2>
+    <div class="doc">
+      <div>
+        <p>Every AI run, with all three <a href="#ai-challenge">statements</a> on one board. The network
+          compares AI work of any shape in MAC-equivalents, so the board does too.</p>
+        <p>Ranked runs come first, by verified rate. Then runs accepted before 13 November 2026, as on
+          the ZK board. Then runs checked under earlier rules.</p>
+        <p>On a GPU <code>canonical-moe</code> and <code>dense-peak</code> run different kernels. An RTX 5090
+          is over 1,000 times faster on <code>dense-peak</code>, so a <code>canonical-moe</code> rate says
+          more about the kernel than the card.</p>
+        <p>Since block 154,500 the network takes only Hardened AI proofs, and since 170,000 a
+          <code>canonical-moe</code> block must route every token exactly <code>top_k</code> times. This
+          server checks new runs by those rules, at nockchain <code>ed1edfcc</code>, and refuses a legacy
+          certificate. Runs from before <code>c8d6b13e</code> proved an older statement, whose constraints
+          were later tightened. The search is the same work under all of them.</p>
+        <pre>curl 'https://nockmark.xyz/leaderboard?track=ai'</pre>
+      </div>
+      <div>
+        <h3>computed or recorded by the server</h3>
+        <dl class="keys">
+          <div><dt><code>id</code></dt><dd>the run’s number on this track</dd></div>
+          <div><dt><code>rank</code></dt><dd>from 1; <code>null</code> on a run with no rank</dd></div>
+          <div><dt><code>verified_mac_per_sec_lb</code></dt><dd>the verified rate, in MAC-equivalents a
+            second: <code>k</code> × <code>expected_attempts_per_win</code> × work per attempt ÷ server
+            time. Ranks the board</dd></div>
+          <div><dt><code>zk_attempt_equiv_per_sec</code></dt><dd>that rate ÷ 14,285,714, the network’s MAC
+            to Tip5 hash exchange rate since block 154,500</dd></div>
+          <div><dt><code>sigma_frac</code></dt><dd>one standard deviation of luck, as a fraction of the
+            rate: 1/√k</dd></div>
+          <div><dt><code>statement</code></dt><dd><code>dense</code>, <code>canonical-moe</code> or
+            <code>dense-peak</code></dd></div>
+          <div><dt><code>rules</code></dt><dd>the rules this server checked the run by:
+            <code>hardened</code>, or <code>legacy</code> on an older run, which has no rank</dd></div>
+          <div><dt><code>expected_attempts_per_win</code></dt><dd>the tier, from this run’s own
+            <code>target</code></dd></div>
+          <div><dt><code>target</code></dt><dd>what the wins were checked against: 32 bytes, little-endian,
+            in hex</dd></div>
+          <div><dt><code>server_window_ms</code></dt><dd>server time: <code>submitted_at_ms</code> −
+            <code>issued_at_ms</code></dd></div>
+          <div><dt><code>issued_at_ms</code> <code>submitted_at_ms</code></dt><dd>when the challenge was
+            issued and the run accepted, in Unix milliseconds</dd></div>
+          <div><dt><code>k</code></dt><dd>wins verified</dd></div>
+          <div><dt><code>win_extranonces</code></dt><dd>the winning attempt numbers, ascending</dd></div>
+          <div><dt><code>nonce</code></dt><dd>the challenge’s 64-bit number. <code>JSON.parse</code> rounds
+            it: read its digits from the text</dd></div>
+          <div><dt><code>est_nock_per_day</code> <code>est_usd_per_day</code></dt><dd>from the verified
+            rate. Left out until the server has seen an AI block: AI difficulty doesn’t follow from
+            ZK’s</dd></div>
+        </dl>
+        <h3>reported by the machine, not checked</h3>
+        <dl class="keys">
+          <div><dt><code>hardware</code> <code>prover_version</code></dt><dd>names, as sent</dd></div>
+          <div><dt><code>proving</code></dt><dd><code>pipelined</code> or <code>serial</code></dd></div>
+          <div><dt><code>grind_elapsed_ms</code></dt><dd>search time</dd></div>
+          <div><dt><code>grind_mac_per_sec</code></dt><dd>the same work ÷ that time</dd></div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section id="one-run">
+    <h2>GET /runs/:id <span>one run</span></h2>
+    <div class="doc">
+      <div>
+        <p>One run, with the fields and the rank it has on its board. An unknown number answers 404 and
+          <code>null</code>.</p>
+        <pre>curl 'https://nockmark.xyz/runs/1?track=zk'</pre>
+      </div>
+      <div>
+        <h3>each track numbers its own runs</h3>
+        <dl class="keys">
+          <div><dt><code>?track=zk</code></dt><dd>a ZK run</dd></div>
+          <div><dt><code>?track=ai</code></dt><dd>an AI run</dd></div>
+          <div><dt>no track</dt><dd>a run from before block 147,500, where older clients’ links
+            point</dd></div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section id="economics">
+    <h2>GET /economics <span>difficulty, reward, price</span></h2>
+    <div class="doc">
+      <div>
+        <p>Every input behind every estimate, so that each can be worked out again. What the server
+          hasn’t seen is left out: with no AI block there are no <code>ai_</code> fields, and with
+          no price there are no dollars.</p>
+        <p>Add <code>?zk_hashes_per_sec=</code> or <code>?mac_per_sec=</code> to price a machine of your
+          own. The old <code>?pps=</code> gets a <code>pps_note</code> that says why it ended, not a
+          number.</p>
+        <pre>curl 'https://nockmark.xyz/economics?zk_hashes_per_sec=1.8e7&amp;mac_per_sec=3.3e14'</pre>
+      </div>
+      <div>
+        <h3>zk</h3>
+        <dl class="keys">
+          <div><dt><code>difficulty</code></dt><dd>expected attempts per ZK block: Tip5 hashes since block
+            147,500</dd></div>
+          <div><dt><code>difficulty_source</code> <code>difficulty_observed_at</code>
+            <code>difficulty_age_secs</code></dt><dd>where it came from and when: nockscan, or NockBlocks when
+            that fails</dd></div>
+          <div><dt><code>difficulty_tip_timestamp</code> <code>difficulty_tip_age_secs</code></dt><dd>when
+            the block it was read from was made</dd></div>
+          <div><dt><code>block_time_secs</code></dt><dd>500, the ideal</dd></div>
+          <div><dt><code>est_network_zk_hashes_per_sec</code></dt><dd>difficulty ÷ block time</dd></div>
+        </dl>
+        <h3>ai</h3>
+        <dl class="keys">
+          <div><dt><code>ai_difficulty_mac_equiv_per_block</code></dt><dd>expected MAC-equivalents per AI
+            block: 2²⁵⁶ ÷ (target + 1)</dd></div>
+          <div><dt><code>ai_target</code></dt><dd>that target, when the source gives it</dd></div>
+          <div><dt><code>ai_difficulty_source</code> <code>ai_difficulty_observed_at</code>
+            <code>ai_difficulty_age_secs</code> <code>ai_difficulty_tip_timestamp</code>
+            <code>ai_difficulty_tip_age_secs</code></dt><dd>as for ZK</dd></div>
+          <div><dt><code>ai_block_time_secs</code></dt><dd>214, the ideal</dd></div>
+          <div><dt><code>est_ai_network_mac_per_sec</code></dt><dd>difficulty ÷ block time</dd></div>
+        </dl>
+        <h3>both</h3>
+        <dl class="keys">
+          <div><dt><code>block_reward_nock</code></dt><dd>what a block pays its miner: 80% of the
+            reward</dd></div>
+          <div><dt><code>block_reward_observed_at</code> <code>block_reward_age_secs</code></dt><dd>when it
+            was read from the chain. Left out if it was set by hand</dd></div>
+          <div><dt><code>nock_usd</code> <code>nock_usd_source</code> <code>nock_usd_observed_at</code>
+            <code>nock_usd_age_secs</code></dt><dd>the price, where it came from and when</dd></div>
+          <div><dt><code>mac_equiv_per_zk_attempt</code>
+            <code>mac_equiv_per_zk_attempt_since_height</code></dt><dd>the network’s exchange rate:
+            14,285,714 MAC-equivalents to a Tip5 hash, since block 154,500</dd></div>
+          <div><dt><code>model</code></dt><dd>the formulas</dd></div>
+          <div><dt><code>notes</code></dt><dd>what each input means. <code>excludes</code> lists what the
+            estimates leave out; <code>zk_board</code> says which ZK runs have one</dd></div>
+        </dl>
+        <h3>for a machine of your own</h3>
+        <dl class="keys">
+          <div><dt><code>zk_hashes_per_sec</code> <code>est_nock_per_day</code>
+            <code>est_usd_per_day</code> <code>network_share</code></dt><dd>with
+            <code>?zk_hashes_per_sec=</code></dd></div>
+          <div><dt><code>mac_per_sec</code> <code>est_ai_nock_per_day</code>
+            <code>est_ai_usd_per_day</code></dt><dd>with <code>?mac_per_sec=</code></dd></div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section id="history">
+    <h2>GET /economics/history <span>zk difficulty over time</span></h2>
+    <div class="doc">
+      <div>
+        <p><code>?hours=</code> sets how far back it goes: 168 if left out, 2,160 at most.</p>
+        <pre>curl 'https://nockmark.xyz/economics/history?hours=720'</pre>
+      </div>
+      <dl class="keys">
+        <div><dt><code>hours</code></dt><dd>how far back this answer goes</dd></div>
+        <div><dt><code>points</code></dt><dd><code>[unix seconds, difficulty]</code>, oldest first, thinned
+          to 1,000 at most. Points from before block 147,500 count proofs, later ones Tip5 hashes</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section id="zk-challenge">
+    <h2>POST /challenge?track=zk <span>start a zk run</span></h2>
+    <div class="doc">
+      <div>
+        <p>Issues a challenge and starts the clock. A challenge lasts 1 hour and takes one run.</p>
+        <p><code>?attempts=</code> asks for a tier: the expected Tip5 hashes per win. It is rounded to a
+          power of two from 2¹² to 2³¹, and is 2²⁰ if left out. The target is (p⁵ − 1) ÷ attempts,
+          rounded down, less 1.</p>
+        <p><code>tock zk-bench</code> times the machine first and asks for twice its proving time per
+          win.</p>
+        <p>Without <code>track</code>, <code>/challenge</code> and <code>/run</code> answer 410. They took
+          runs counted in whole proofs, which ended with block 147,500.</p>
+        <pre>curl -X POST 'https://nockmark.xyz/challenge?track=zk&amp;attempts=16777216'</pre>
+      </div>
+      <dl class="keys">
+        <div><dt><code>track</code></dt><dd><code>zk</code></dd></div>
+        <div><dt><code>nonce</code></dt><dd>the server’s 64-bit number for this challenge, as a decimal
+          string</dd></div>
+        <div><dt><code>challenge</code></dt><dd>blake3 of <code>nockmark-zk-v5</code> and the nonce as 8
+          little-endian bytes, in hex</dd></div>
+        <div><dt><code>commitment</code></dt><dd>the block commitment to search on: the challenge as a
+          little-endian 256-bit number, in five base-p digits, least significant first</dd></div>
+        <div><dt><code>commitment_rule</code></dt><dd><code>blake3-nockmark-zk-v5-base-p-v1</code></dd></div>
+        <div><dt><code>target</code></dt><dd>a win’s hash is at or under this, in five base-p
+          digits</dd></div>
+        <div><dt><code>attempts</code></dt><dd>the tier granted</dd></div>
+        <div><dt><code>k</code></dt><dd>wins to send</dd></div>
+        <div><dt><code>pow_len</code> <code>proof_version</code></dt><dd>64 and 5</dd></div>
+        <div><dt><code>nonce_rule</code></dt><dd><code>zk-v5-any-based-nonce-ascending-v1</code>: any five
+          base-p digits may win</dd></div>
+        <div><dt>base-p digits</dt><dd>are decimal strings. They run to 2⁶⁴, past what a JSON number holds
+          in JavaScript</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section id="zk-run">
+    <h2>POST /run?track=zk <span>send its proofs</span></h2>
+    <div class="doc">
+      <div>
+        <p>Takes k wins, one %5 proof each, and answers with a <code>run_id</code>. The server works out
+          every hash itself. It checks, in this order:</p>
+        <ol>
+          <li>The proof’s version is %5. The network has refused %3 since block 147,500.</li>
+          <li>Object 0 is a <code>%puzzle</code> with this challenge’s commitment and length 64.</li>
+          <li>Its Tip5 hash, worked out as consensus does (<code>+proof-to-pow</code>), equals upstream’s
+            <code>v5_pow_digest</code> and is at or under the target (<code>+check-target</code>).</li>
+          <li>Every polynomial is in canonical form (<code>+canonical-pow-proof</code>).</li>
+          <li>No nonce counts twice, and they ascend. Two proofs of one nonce are one win, as on the
+            network.</li>
+          <li>The STARK verifies with upstream’s native verifier, then with the consensus Hoon
+            verifier.</li>
+        </ol>
+        <pre>tock zk-bench --kernel assets/miner.jam \
+  --submit https://nockmark.xyz</pre>
+      </div>
+      <div>
+        <h3>in the body, as json</h3>
+        <dl class="keys">
+          <div><dt><code>nonce</code></dt><dd>the challenge’s, as a decimal string</dd></div>
+          <div><dt><code>proofs</code></dt><dd>k proof jams in base64, each 512 KiB at most once decoded, by
+            ascending nonce: base p, most significant digit first</dd></div>
+          <div><dt><code>hardware</code> <code>prover_version</code></dt><dd>names to show: 128 and 64 bytes
+            at most</dd></div>
+          <div><dt><code>grind_elapsed_ms</code></dt><dd>search time by the machine’s clock, more than 0.
+            Shown, never ranked</dd></div>
+          <div><dt><code>proving</code></dt><dd>optional: <code>pipelined</code>, or <code>serial</code> if
+            left out</dd></div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section id="ai-challenge">
+    <h2>POST /challenge?track=ai <span>start an ai run</span></h2>
+    <div class="doc">
+      <div>
+        <p>Issues a challenge for the Logos puzzle, matrix multiplication in INT8 with a recursive STARK
+          certificate, and starts the clock.</p>
+        <p><code>?statement=</code> picks one of the three below, <code>dense</code> if left out.
+          <code>dense-peak</code> is the network’s production shape. <code>canonical-moe</code> is the
+          block upstream’s reference miner sends.</p>
+        <p><code>?attempts=</code> asks for a tier: the expected attempts per win. It is rounded to a power
+          of two, and the answer’s <code>attempts</code> says what was granted. Left out, the target is
+          the server’s own setting for the statement.</p>
+        <pre>curl -X POST 'https://nockmark.xyz/challenge?track=ai&amp;statement=canonical-moe&amp;attempts=1048576'</pre>
+      </div>
+      <dl class="keys">
+        <div><dt><code>nonce</code></dt><dd>the server’s 64-bit number for this challenge, as a decimal
+          string</dd></div>
+        <div><dt><code>challenge</code></dt><dd>blake3 of <code>nockmark-ai-v1</code> and the nonce as 8
+          little-endian bytes, in hex</dd></div>
+        <div><dt><code>target</code></dt><dd>32 bytes, little-endian, in hex. The same tier has a different
+          target on each statement</dd></div>
+        <div><dt><code>k</code></dt><dd>wins to send</dd></div>
+        <div><dt><code>statement</code> <code>nonce_rule</code></dt><dd>see below</dd></div>
+        <div><dt><code>params</code></dt><dd>the shape: <code>m</code>, <code>k</code>, <code>n</code>,
+          <code>noise_rank</code>, <code>tile</code>. For <code>canonical-moe</code> also <code>hw</code>,
+          <code>e</code> and <code>top_k</code>; for <code>dense-peak</code>
+          <code>tiles_per_extranonce</code>; for both <code>shape_work_factor</code> and
+          <code>target_is_scaled_by_shape_work_factor</code></dd></div>
+        <div><dt><code>attempts</code></dt><dd>the tier granted, if one was asked for</dd></div>
+        <div><dt><code>window_ms</code></dt><dd>how long the challenge lasts, for <code>dense-peak</code>
+          only</dd></div>
+      </dl>
+    </div>
+    <table class="kinds">
+      <thead><tr><th class="l">statement</th><th class="l">dense</th><th class="l">canonical-moe</th><th class="l">dense-peak</th></tr></thead>
+      <tbody>
+        <tr><th class="l">m × k × n</th><td class="l" data-label="dense">8 × 1,024 × 8</td><td class="l" data-label="canonical-moe">64 × 1,024 × 64</td><td class="l" data-label="dense-peak">4,096 × 8,192 × 32,768</td></tr>
+        <tr><th class="l">noise rank, tile</th><td class="l" data-label="dense">64, 8 × 8</td><td class="l" data-label="canonical-moe">64, 8 × 8</td><td class="l" data-label="dense-peak">512, 16 × 16</td></tr>
+        <tr><th class="l">routing</th><td class="l" data-label="dense">none</td><td class="l" data-label="canonical-moe">hw 8, e 2, top_k 1</td><td class="l" data-label="dense-peak">none</td></tr>
+        <tr><th class="l">the challenge sets</th><td class="l" data-label="dense">the matrices</td><td class="l" data-label="canonical-moe">the Pearl header’s aux commitment</td><td class="l" data-label="dense-peak">the Pearl header’s aux commitment</td></tr>
+        <tr><th class="l">nonce_rule</th><td class="l" data-label="dense">extranonce-le8-v1</td><td class="l" data-label="canonical-moe">canonical-ordinal-v3</td><td class="l" data-label="dense-peak">peak-extranonce-tile-v1</td></tr>
+        <tr><th class="l">an attempt’s number</th><td class="l" data-label="dense">extranonce 0, 1, 2 …, as 8 little-endian bytes</td><td class="l" data-label="canonical-moe">32-bit ordinal 0, 1, 2 …, added to the header’s timestamp</td><td class="l" data-label="dense-peak">extranonce × 2¹⁹ + tile, where tile = row × 2,048 + column</td></tr>
+        <tr><th class="l">a win</th><td class="l" data-label="dense">jackpot ≤ target</td><td class="l" data-label="canonical-moe">jackpot ≤ target × 2¹⁶</td><td class="l" data-label="dense-peak">jackpot ≤ target × 2²¹</td></tr>
+        <tr><th class="l">expected attempts</th><td class="l" data-label="dense">2²⁵⁶ ÷ (target + 1)</td><td class="l" data-label="canonical-moe">2²⁵⁶ ÷ (target × 2¹⁶ + 1)</td><td class="l" data-label="dense-peak">2²⁵⁶ ÷ (target × 2²¹ + 1)</td></tr>
+        <tr><th class="l">work per attempt</th><td class="l" data-label="dense">2¹⁶ MAC</td><td class="l" data-label="canonical-moe">2¹⁶ MAC</td><td class="l" data-label="dense-peak">2²¹ MAC</td></tr>
+        <tr><th class="l">tiers</th><td class="l" data-label="dense">2¹² to 2³⁰</td><td class="l" data-label="canonical-moe">2¹² to 2³⁰</td><td class="l" data-label="dense-peak">2¹² to 2³⁶</td></tr>
+        <tr><th class="l">a challenge lasts</th><td class="l" data-label="dense">1 hour</td><td class="l" data-label="canonical-moe">1 hour</td><td class="l" data-label="dense-peak">3 hours: a certificate takes 60 to 76 s and 12 to 15 GB on an M1 Max</td></tr>
+        <tr><th class="l">tock --gpu</th><td class="l" data-label="dense">no</td><td class="l" data-label="canonical-moe">NVIDIA</td><td class="l" data-label="dense-peak">NVIDIA with compute capability 12.0, as on an RTX 5090</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="ai-run">
+    <h2>POST /run?track=ai <span>send its certificates</span></h2>
+    <div class="doc">
+      <div>
+        <p>Takes k wins and answers with a <code>run_id</code>. Nothing is recorded until every
+          certificate has been checked.</p>
+        <p><b>dense</b> The server rebuilds the matrices and the public inputs from the challenge and the
+          extranonce, checks the jackpot against the target, then verifies the compact STARK against its
+          own setup.</p>
+        <p><b>canonical-moe</b> Only the certificate and its public inputs are sent. The server works out
+          the Pearl header, mining config, matrix commitments, routing, opened indices and jackpot from
+          the challenge and the ordinal. It checks the jackpot, then the STARK.</p>
+        <p><b>dense-peak</b> Each win is the <code>%ai-pow</code> block artifact a node receives, jammed:
+          about 147 KB. The server decodes it with the consensus jet’s own decoder and checks that it is
+          dense, has this shape and mining config, opens the tile its attempt number names, and has this
+          challenge’s Pearl header. Then it runs upstream’s consensus verifier,
+          <code>verify_ai_pow_block_artifact_with_verification_rules</code>, the one behind
+          <code>%ai-pow-verify-v2</code>, under <code>ConsensusBatch</code>. That checks the admission
+          limits, canonical FRI witnesses, the 2¹⁹ trace cap, the challenge as block commitment, the
+          jackpot, and the compact recursive STARK against a setup this server derives and pins. As on the
+          network, the matrices are the miner’s choice: a tile of any others is the same 2²¹ MAC.</p>
+        <pre>tock ai-bench --statement canonical-moe \
+  --submit https://nockmark.xyz
+tock ai-bench --statement dense-peak \
+  --submit https://nockmark.xyz</pre>
+      </div>
+      <div>
+        <h3>in the body, as json</h3>
+        <dl class="keys">
+          <div><dt><code>nonce</code></dt><dd>the challenge’s, as a decimal string</dd></div>
+          <div><dt><code>statement</code></dt><dd>optional: <code>dense</code> if left out. A
+            <code>dense-peak</code> challenge takes only <code>dense-peak</code> wins, and no other
+            challenge takes them</dd></div>
+          <div><dt><code>wins</code></dt><dd>k of <code>{extranonce, cert_b64}</code>, ascending.
+            <code>extranonce</code> is the attempt’s number. <code>cert_b64</code> is the certificate in
+            base64: once decoded, 154 KiB at most, or 160 KiB for <code>dense-peak</code></dd></div>
+          <div><dt><code>hardware</code> <code>prover_version</code></dt><dd>names to show: 128 and 64 bytes
+            at most</dd></div>
+          <div><dt><code>grind_elapsed_ms</code></dt><dd>from the start of the search to the last win, by the
+            machine’s clock, more than 0. Shown, never ranked</dd></div>
+          <div><dt><code>proving</code></dt><dd>optional: <code>pipelined</code>, or <code>serial</code> if
+            left out</dd></div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section id="errors">
+    <h2>errors and limits</h2>
+    <div class="doc">
+      <p>An error answers with JSON, and its <code>error</code> says what was wrong. The exceptions are
+        404, 413 and a request that can’t be parsed.</p>
+      <dl class="keys">
+        <div><dt>400</dt><dd>a request or a proof the server refused</dd></div>
+        <div><dt>404</dt><dd>no run with that number: <code>null</code></dd></div>
+        <div><dt>410</dt><dd>a POST without <code>track</code></dd></div>
+        <div><dt>413</dt><dd>a body over 4 MiB</dd></div>
+        <div><dt>429</dt><dd>more than 10 POSTs in a minute from one IP address. Wait
+          <code>retry_after_secs</code>, also in the <code>Retry-After</code> header, and send it
+          again</dd></div>
+        <div><dt>503</dt><dd><code>/economics</code> with no difficulty to work from</dd></div>
+      </dl>
+    </div>
+  </section>
+</main>
+<footer>
+  <p>Not affiliated with Nockchain or Logos. The prover and the GPU kernels are their
+    <a href="https://github.com/nockchain/nockchain">open-source work</a>. Not investment advice.</p>
+  <ul>
+    <li><a href="https://github.com/tomdebres/nockmark/blob/main/docs/writeups/2026-11-13-which-puzzle-should-this-card-mine.md">write-up, 13 nov 2026</a></li>
+    <li><a href="https://github.com/tomdebres/nockmark">source</a></li>
+    <li><a href="/leaderboard?track=zk">zk.json</a></li>
+    <li><a href="/leaderboard?track=ai">ai.json</a></li>
+    <li><a href="/economics">economics.json</a></li>
+  </ul>
+</footer>
+</html>
