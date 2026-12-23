@@ -19,6 +19,8 @@ pub mod kernel;
 /// rule that follows from it.
 pub mod proving;
 pub mod ratelimit;
+/// The image a link to a run is shared with, drawn from the stored run.
+pub mod share;
 /// The new home page at `/next`, and the files under `/assets/`.
 pub mod site;
 pub mod verifier;

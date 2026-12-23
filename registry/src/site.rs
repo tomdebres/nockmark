@@ -1,20 +1,22 @@
 //! The site's pages and the files they load. The home page is at `/` and the API
 //! reference at `/api`. A ranked run has an address of its own, `/zk/7` or
 //! `/ai/12`: the home page opened on it, which `http` looks up and `run_page`
-//! writes.
+//! writes. Its share image is at `/zk/7/share.png` (`run_image`).
 //!
 //! The files are a fixed list compiled into the binary. Each is served at
 //! `/assets/<name>.<hash of its contents>.<ext>`, so a browser may keep it for a
 //! year: a changed file has a new address. In the sources a file is written by
 //! its plain address (`/assets/site.css`), and `link` puts the served one in.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use axum::extract::Path;
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::Router;
+
+use crate::share::{Images, Picture};
 
 /// What a page may load: files and JSON from this server. Inline script and
 /// style are refused too.
@@ -90,9 +92,11 @@ fn link(text: &str, assets: &[Asset]) -> String {
 const SITE: &str = "https://nockmark.xyz";
 
 /// `html` with what a tab, a search engine and a link preview read of it in place
-/// of its `{about}`. The title and description may hold what a sender typed.
-fn about(html: &str, path: &str, title: &str, description: &str) -> String {
-    let (title, description) = (escape(title), escape(description));
+/// of its `{about}`. The title, the description and the image's `alt` may hold what a
+/// sender typed. `image` is an address and an `alt`.
+fn about(html: &str, path: &str, title: &str, description: &str, image: (&str, &str)) -> String {
+    let (title, description, alt) = (escape(title), escape(description), escape(image.1));
+    let image = image.0;
     let tags = format!(
         r#"<title>{title}</title>
 <meta name="description" content="{description}">
@@ -105,13 +109,18 @@ fn about(html: &str, path: &str, title: &str, description: &str) -> String {
 <meta property="og:image" content="{SITE}{image}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="A field of dots with 16 of them lit: zk run 7, on an RTX 5090.">
-<meta name="twitter:card" content="summary_large_image">"#,
-        image = link("/assets/share.png", &ASSETS),
+<meta property="og:image:alt" content="{alt}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="{SITE}{image}">
+<meta name="twitter:image:alt" content="{alt}">"#
     );
     // The only `{about}` is the one in the file: what goes in isn't read again.
     html.replacen("{about}", &tags, 1)
 }
+
+/// The image of every page without one of its own: its address and its `alt`.
+static SITE_IMAGE: LazyLock<String> = LazyLock::new(|| link("/assets/share.png", &ASSETS));
+const SITE_IMAGE_ALT: &str = "A field of dots with 16 of them lit: zk run 7, on an RTX 5090.";
 
 /// `text` as HTML shows it, between tags or in a quoted attribute.
 fn escape(text: &str) -> String {
@@ -132,6 +141,12 @@ pub struct Run<'a> {
     /// The verified rate, unrounded, and its unit.
     pub rate: f64,
     pub unit: &'static str,
+    /// When it was accepted, in Unix milliseconds.
+    pub accepted_ms: u64,
+    /// The attempts that won, counted from 0. Empty when they can't be a count.
+    pub wins: Vec<u64>,
+    /// The attempts expected for one win.
+    pub per_win: f64,
 }
 
 impl Run<'_> {
@@ -139,9 +154,30 @@ impl Run<'_> {
     /// in numbers.js, held to this by test/run-titles.json. Nothing in it changes
     /// later, as a rank or an estimate would, because previews are kept for long.
     fn title(&self) -> String {
-        let Self { track, id, unit, .. } = self;
-        let (name, rate) = (plain(&name(self.hardware)), three_figures(self.rate));
-        format!("{name}, {rate} {unit}: nockmark {track} run {id}")
+        let Self { track, id, .. } = self;
+        format!("{}, {}: nockmark {track} run {id}", self.name(), self.rate())
+    }
+
+    fn name(&self) -> String {
+        plain(&name(self.hardware))
+    }
+
+    fn rate(&self) -> String {
+        format!("{} {}", three_figures(self.rate), self.unit)
+    }
+
+    fn path(&self) -> String {
+        format!("/{}/{}", self.track, self.id)
+    }
+
+    fn image_path(&self) -> String {
+        format!("{}/share.png", self.path())
+    }
+
+    /// What the run's share image shows. None when there is no field to draw.
+    fn picture(&self) -> Option<Picture> {
+        let run = format!("{} run {}", self.track, self.id);
+        Picture::new(self.name(), self.rate(), run, self.accepted_ms, &self.wins, self.per_win)
     }
 
     fn description(&self) -> String {
@@ -164,12 +200,44 @@ pub fn run_id(typed: &str) -> Option<u64> {
 pub fn run_page(run: Option<Run>) -> Response {
     match run {
         Some(run) => {
-            let path = format!("/{}/{}", run.track, run.id);
-            page(StatusCode::OK, about(&HOME, &path, &run.title(), &run.description()))
+            let own = run.picture().map(|_| {
+                let Run { track, id, k, .. } = run;
+                let (name, rate) = (run.name(), run.rate());
+                let alt = format!(
+                    "A field of dots with {k} of them lit: {track} run {id}, on {name}, {rate}."
+                );
+                (run.image_path(), alt)
+            });
+            let image = own.as_ref().map_or((&**SITE_IMAGE, SITE_IMAGE_ALT), |(path, alt)| (&**path, &**alt));
+            page(StatusCode::OK, about(&HOME, &run.path(), &run.title(), &run.description(), image))
         }
         None => page(StatusCode::NOT_FOUND, NO_RUN.clone()),
     }
 }
+
+/// `run`'s share image, or a 404 when there is no such run. The site's own image
+/// stands in when this one can't be drawn, or not soon enough.
+pub async fn run_image(run: Option<Run<'_>>, images: &Arc<Images>) -> Response {
+    let Some(run) = run else {
+        return (StatusCode::NOT_FOUND, NOT_KEPT, "no such run").into_response();
+    };
+    let png = match run.picture() {
+        Some(picture) => images.get(&run.image_path(), move || picture.png()).await,
+        None => None,
+    };
+    match png {
+        // A day, not for good: a run's facts don't change, but the drawing of it can.
+        Some(png) => (
+            [(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "public, max-age=86400")],
+            png,
+        )
+            .into_response(),
+        None => (NOT_KEPT, Redirect::temporary(&SITE_IMAGE)).into_response(),
+    }
+}
+
+/// For an answer that can be another one in a moment.
+const NOT_KEPT: [(header::HeaderName, &str); 1] = [(header::CACHE_CONTROL, "no-store")];
 
 /// A machine's name, out of the hardware its sender typed: `machine` in numbers.js.
 fn name(hardware: &str) -> String {
@@ -251,12 +319,12 @@ const HOME_TITLE: &str = "nockmark: nockchain mining benchmarks";
 
 async fn home() -> Response {
     let description = "Nockchain mining rates computed from verified proofs.";
-    page(StatusCode::OK, about(&HOME, "/", HOME_TITLE, description))
+    page(StatusCode::OK, about(&HOME, "/", HOME_TITLE, description, (&SITE_IMAGE, SITE_IMAGE_ALT)))
 }
 
 async fn api() -> Response {
     let description = "The HTTP API of the Nockmark registry: runs, challenges, difficulty and prices.";
-    page(StatusCode::OK, about(&API, "/api", "nockmark api", description))
+    page(StatusCode::OK, about(&API, "/api", "nockmark api", description, (&SITE_IMAGE, SITE_IMAGE_ALT)))
 }
 
 fn page(status: StatusCode, html: String) -> Response {
@@ -277,12 +345,7 @@ async fn asset(Path(name): Path<String>) -> Response {
             .into_response(),
         // Never kept by a cache on the way: an address unknown to this build
         // can belong to the one a deploy is about to start.
-        None => (
-            StatusCode::NOT_FOUND,
-            [(header::CACHE_CONTROL, "no-store")],
-            "no such file",
-        )
-            .into_response(),
+        None => (StatusCode::NOT_FOUND, NOT_KEPT, "no such file").into_response(),
     }
 }
 
@@ -307,7 +370,8 @@ mod tests {
         assert!(listed.len() > 20);
         for l in listed {
             let (track, unit) = if l.track == "zk" { ("zk", "hashes/s") } else { ("ai", "MAC/s") };
-            let run = Run { track, id: l.id, hardware: &l.hardware, k: 16, rate: l.rate, unit };
+            let (hardware, rate) = (&*l.hardware, l.rate);
+            let run = Run { track, id: l.id, hardware, k: 16, rate, unit, accepted_ms: 0, wins: vec![], per_win: 0.0 };
             assert_eq!(run.title(), l.title);
         }
         // The home page's own title is written in both places too.

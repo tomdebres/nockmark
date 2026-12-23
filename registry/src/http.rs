@@ -235,6 +235,8 @@ pub struct AppState {
     /// Dense-peak verifier setup (M7 step 4), derived from the shape on the
     /// first dense-peak submission (`aipow_peak::AiPeakVerifier`).
     pub ai_peak_verifier: Arc<tokio::sync::OnceCell<Arc<crate::aipow_peak::AiPeakVerifier>>>,
+    /// The runs' share images, drawn one at a time ([`crate::share`]).
+    pub images: Arc<crate::share::Images>,
 }
 
 impl AppState {
@@ -274,6 +276,7 @@ impl AppState {
             ai_moe_target: crate::aipow_moe::moe_target_from_env(),
             zk: Arc::new(Mutex::new(zk)),
             ai_peak_verifier: Arc::new(tokio::sync::OnceCell::new()),
+            images: Arc::default(),
         })
     }
 }
@@ -318,6 +321,8 @@ pub fn router(state: AppState) -> Router {
         .route("/runs/:id", get(run_by_id))
         .route("/zk/:id", get(zk_run_page))
         .route("/ai/:id", get(ai_run_page))
+        .route("/zk/:id/share.png", get(zk_run_image))
+        .route("/ai/:id/share.png", get(ai_run_image))
         .route("/economics", get(economics))
         .route("/economics/history", get(economics_history))
         .merge(crate::site::routes())
@@ -1253,14 +1258,21 @@ async fn ai_run(st: &AppState, id: u64) -> Option<AiLeaderboardEntry> {
     ai_board_rows(st).await.into_iter().find(|e| e.run.id == id)
 }
 
-/// `GET /zk/:id`: the home page opened on a ranked run ([`crate::site`]). The
-/// page draws ranked runs only, so any other number is a 404 page.
-async fn zk_run_page(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
-    let found = match crate::site::run_id(&id) {
-        Some(id) => zk_run(&st, id).await.filter(|e| e.rank.is_some()),
-        None => None,
-    };
-    crate::site::run_page(found.as_ref().map(|e| crate::site::Run {
+/// The run a page's address asks for, when it is ranked: the pages draw no other.
+async fn ranked_zk_run(st: &AppState, id: &str) -> Option<ZkV5LeaderboardEntry> {
+    zk_run(st, crate::site::run_id(id)?).await.filter(|e| e.rank.is_some())
+}
+
+async fn ranked_ai_run(st: &AppState, id: &str) -> Option<AiLeaderboardEntry> {
+    ai_run(st, crate::site::run_id(id)?).await.filter(|e| e.rank.is_some())
+}
+
+/// What the site says of a ZK run.
+fn zk_on_site(e: &ZkV5LeaderboardEntry) -> crate::site::Run<'_> {
+    // An attempt number is five digits, lowest first, in a base of nearly 2^64: one
+    // that needs the second digit is no count.
+    let wins = e.run.win_nonces.iter().map(|n| (n[1..] == [0; 4]).then_some(n[0]));
+    crate::site::Run {
         track: "zk",
         id: e.run.id,
         hardware: &e.run.hardware,
@@ -1268,16 +1280,15 @@ async fn zk_run_page(State(st): State<AppState>, AxumPath(id): AxumPath<String>)
         rate: e.run.k as f64 * e.rates.expected_attempts_per_win
             / (e.server_window_ms as f64 / 1000.0),
         unit: "hashes/s",
-    }))
+        accepted_ms: e.run.submitted_at_ms,
+        wins: wins.collect::<Option<_>>().unwrap_or_default(),
+        per_win: e.rates.expected_attempts_per_win,
+    }
 }
 
-/// `GET /ai/:id`: the same for an AI run.
-async fn ai_run_page(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
-    let found = match crate::site::run_id(&id) {
-        Some(id) => ai_run(&st, id).await.filter(|e| e.rank.is_some()),
-        None => None,
-    };
-    crate::site::run_page(found.as_ref().map(|e| crate::site::Run {
+/// The same of an AI run.
+fn ai_on_site(e: &AiLeaderboardEntry) -> crate::site::Run<'_> {
+    crate::site::Run {
         track: "ai",
         id: e.run.id,
         hardware: &e.run.hardware,
@@ -1287,7 +1298,31 @@ async fn ai_run_page(State(st): State<AppState>, AxumPath(id): AxumPath<String>)
             * e.run.statement.mac_equiv_per_attempt()
             / (e.server_window_ms as f64 / 1000.0),
         unit: "MAC/s",
-    }))
+        accepted_ms: e.run.submitted_at_ms,
+        wins: e.run.win_extranonces.clone(),
+        per_win: e.rates.expected_attempts_per_win,
+    }
+}
+
+/// `GET /zk/:id` and `GET /ai/:id`: the home page opened on a ranked run
+/// ([`crate::site`]). Any other number is a 404 page.
+async fn zk_run_page(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    crate::site::run_page(ranked_zk_run(&st, &id).await.as_ref().map(zk_on_site))
+}
+
+async fn ai_run_page(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    crate::site::run_page(ranked_ai_run(&st, &id).await.as_ref().map(ai_on_site))
+}
+
+/// `GET /zk/:id/share.png` and `GET /ai/:id/share.png`: that run's share image.
+async fn zk_run_image(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    let run = ranked_zk_run(&st, &id).await;
+    crate::site::run_image(run.as_ref().map(zk_on_site), &st.images).await
+}
+
+async fn ai_run_image(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    let run = ranked_ai_run(&st, &id).await;
+    crate::site::run_image(run.as_ref().map(ai_on_site), &st.images).await
 }
 
 /// `GET /runs/:id`. The tracks number runs independently, so the track picks

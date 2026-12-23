@@ -330,6 +330,10 @@ async fn an_address_without_a_run_is_a_404_page() {
         let html = String::from_utf8(body).unwrap();
         assert_eq!(head(&html)["title"], "nockmark: no run here", "{path}");
         assert!(!html.contains("canonical") && !html.contains("{about}"), "{path}");
+        // Nor has it an image.
+        let (status, headers, body) = get_raw(&app, &format!("{path}/share.png")).await;
+        assert_eq!((status, &*body), (StatusCode::NOT_FOUND, &b"no such run"[..]), "{path}");
+        assert_eq!(headers["cache-control"], "no-store", "{path}");
     }
     // There is no third board.
     assert_eq!(get_raw(&app, "/gpu/1").await.0, StatusCode::NOT_FOUND);
@@ -357,31 +361,86 @@ async fn hardware_holding_html_stays_text_in_a_runs_page() {
         assert!(head["title"].starts_with(escaped), "{}", head["title"]);
         assert!(head["description"].ends_with(escaped), "{}", head["description"]);
         assert_eq!((&head["title"], &head["description"]), (&head["og:title"], &head["og:description"]));
+        let alt = &head["og:image:alt"];
+        assert!(alt.contains(&format!(", on {escaped}, ")) && alt == &head["twitter:image:alt"], "{alt}");
+        assert_eq!(get_raw(&app, &format!("{path}/share.png")).await.0, StatusCode::OK);
     }
 }
 
-/// The pages share one image, which a preview needs in full and at its size.
+/// A page's share image, as its head has it: a preview needs its address in full, its
+/// size, and the same for either kind of tag.
+async fn share_image(app: &axum::Router, page: &str) -> (String, String) {
+    let head = head(&String::from_utf8(get_raw(app, page).await.2).unwrap());
+    assert_eq!(head["canonical"], format!("https://nockmark.xyz{page}"));
+    assert_eq!(head["twitter:card"], "summary_large_image", "{page}");
+    assert_eq!((&*head["og:image:width"], &*head["og:image:height"]), ("1200", "630"), "{page}");
+    assert_eq!(head["og:image"], head["twitter:image"], "{page}");
+    assert_eq!(head["og:image:alt"], head["twitter:image:alt"], "{page}");
+    let image = head["og:image"].strip_prefix("https://nockmark.xyz").unwrap();
+    (image.to_owned(), head["og:image:alt"].clone())
+}
+
+/// A run's page names an image of that run; the others share the site's.
 #[tokio::test]
 async fn pages_have_a_share_image() {
     let _guard = test_lock().lock().await;
     let st = state().await;
-    seed_runs_on(&st, "hw").await;
+    let hardware = "NVIDIA GeForce RTX 5090 32GB · host AMD EPYC 7663 56-Core Processor / 112c";
+    seed_runs_on(&st, hardware).await;
     let app = nockmark_registry::http::router(st);
-    let mut images = std::collections::BTreeSet::new();
-    for path in ["/", "/api", "/zk/1", "/ai/2"] {
-        let head = head(&String::from_utf8(get_raw(&app, path).await.2).unwrap());
-        assert_eq!(head["canonical"], format!("https://nockmark.xyz{path}"));
-        assert_eq!(head["twitter:card"], "summary_large_image", "{path}");
-        images.insert([&head["og:image"], &head["og:image:width"], &head["og:image:height"]].map(String::from));
+    let site = share_image(&app, "/").await;
+    assert!(site.0.starts_with("/assets/share."), "{site:?}");
+    assert_eq!(share_image(&app, "/api").await, site);
+    let zk = share_image(&app, "/zk/1").await;
+    let ai = share_image(&app, "/ai/2").await;
+    let alt = |run| format!("A field of dots with 2 of them lit: {run}.");
+    assert_eq!(zk, ("/zk/1/share.png".into(), alt("zk run 1, on RTX 5090, 17.3M hashes/s")));
+    assert_eq!(ai, ("/ai/2/share.png".into(), alt("ai run 2, on RTX 5090, 234T MAC/s")));
+
+    let mut drawn = Vec::new();
+    for (path, cache) in [
+        (site.0, "public, max-age=31536000, immutable"),
+        (zk.0.clone(), "public, max-age=86400"),
+        (ai.0, "public, max-age=86400"),
+        // Kept from the first time.
+        (zk.0, "public, max-age=86400"),
+    ] {
+        let (status, headers, png) = get_raw(&app, &path).await;
+        assert_eq!((status, &headers["content-type"]), (StatusCode::OK, &"image/png".parse().unwrap()));
+        assert_eq!(headers["cache-control"], cache, "{path}");
+        assert!(png.starts_with(b"\x89PNG") && png.len() < 300_000, "{path}: {} bytes", png.len());
+        let side = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+        assert_eq!((side(16), side(20)), (1200, 630), "{path}");
+        drawn.push(png);
     }
-    let [image, width, height] = images.pop_first().unwrap();
-    assert!(images.is_empty(), "{images:?}");
-    let (status, headers, png) =
-        get_raw(&app, image.strip_prefix("https://nockmark.xyz").unwrap()).await;
-    assert_eq!((status, &headers["content-type"]), (StatusCode::OK, &"image/png".parse().unwrap()));
-    assert!(png.starts_with(b"\x89PNG") && png.len() < 300_000, "{} bytes", png.len());
-    let side = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap()).to_string();
-    assert_eq!((side(16), side(20)), (width, height));
+    assert!(drawn[1] != drawn[2] && drawn[1] == drawn[3]);
+}
+
+/// Winning numbers that can't be a count from 0 leave nothing to draw: the page says
+/// so, and the site's image stands in.
+#[tokio::test]
+async fn a_run_without_a_field_has_the_sites_image() {
+    let _guard = test_lock().lock().await;
+    let st = state().await;
+    let k2 = 1_u64 << 30;
+    let t = tock::zkv5::target_for_attempts(k2).unwrap();
+    let mut zk = st.zk.lock().await;
+    // Past four times the expected attempts, and past what one digit can hold.
+    for (nonce, last) in [(71, [9 * k2, 0, 0, 0, 0]), (72, [2, 1, 0, 0, 0])] {
+        zk.record_challenge(nonce, NEW_ERA_MS, t, k2).unwrap();
+        let wins = vec![[1, 0, 0, 0, 0], last];
+        let pipelined = nockmark_registry::proving::Proving::Pipelined;
+        zk.commit_run(nonce, "hw", "v", 500, wins, NEW_ERA_MS + 124_015, pipelined).unwrap().unwrap();
+    }
+    drop(zk);
+    let app = nockmark_registry::http::router(st);
+    let site = share_image(&app, "/").await;
+    for page in ["/zk/1", "/zk/2"] {
+        assert_eq!(share_image(&app, page).await, site, "{page}");
+        let (status, headers, _) = get_raw(&app, &format!("{page}/share.png")).await;
+        assert_eq!((status, &headers["location"]), (StatusCode::TEMPORARY_REDIRECT, &site.0.parse().unwrap()));
+        assert_eq!(headers["cache-control"], "no-store");
+    }
 }
 
 /// The API page as written, cut at each `<section id="…">`.
