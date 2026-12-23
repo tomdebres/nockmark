@@ -1,10 +1,11 @@
-// A run drawn as a field of dots, in the order its attempts were tried, with its
-// wins lit. Everything is laid out in whole device pixels: a dot smeared over two
-// of them would make the rows shimmer.
-import { count, dots } from '/assets/numbers.js';
+// Everything the page draws in dots: a run as a field, in the order its attempts
+// were tried, with its wins lit; one second of a machine; and difficulty by day.
+// It is all laid out in whole device pixels: a dot smeared over two of them would
+// make the rows shimmer.
+import { count, dots, roundUp } from '/assets/numbers.js';
 
 const still = matchMedia('(prefers-reduced-motion: reduce)');
-const narrow = matchMedia('(max-width: 820px)'); // where site.css changes too
+export const narrow = matchMedia('(max-width: 820px)'); // where site.css changes too
 const FILL_MS = 4000;
 const LINE = 18; // the height of one label, as in site.css
 
@@ -19,24 +20,41 @@ function sheet(canvas, width, height, scale) {
   return canvas.getContext('2d');
 }
 
-/** Rows of `cols` dots, `pitch` apart, from the context's origin. `square` is the
- *  side of a win, near the size asked for and centred on its dot. */
-function grid(cols, pitch, square) {
-  const dot = Math.max(2, Math.round(pitch * .34)), inset = Math.floor((pitch - dot) / 2);
+/** Call `draw` with 0, then up to 1 over `ms`, and give back what stops it. Under
+ *  reduced motion it is 1 at once. */
+export function over(ms, draw) {
+  let start, frame;
+  const step = now => {
+    start ??= now;
+    const done = still.matches ? 1 : Math.min(1, (now - start) / ms);
+    draw(done);
+    if (done < 1) frame = requestAnimationFrame(step);
+  };
+  draw(still.matches ? 1 : 0);
+  if (!still.matches) frame = requestAnimationFrame(step);
+  return () => cancelAnimationFrame(frame);
+}
+
+/** Rows of `cols` dots, `pitch` apart, from the context's origin. A dot's side is
+ *  `size` of the pitch. `square` is the side of a win, near the size asked for and
+ *  centred on its dot. */
+function grid(cols, pitch, square = 0, size = .34) {
+  const dot = Math.min(pitch - 1, Math.max(2, Math.round(pitch * size)));
+  const inset = Math.floor((pitch - dot) / 2);
   const over = Math.max(1, Math.round((square - dot) / 2));
   const corner = i => [i % cols * pitch + inset, Math.floor(i / cols) * pitch + inset];
   return {
     middle: i => corner(i).map(v => v + dot / 2),
     /** The first `n` dots. One dot, repeated over two rectangles, so a field
      *  costs the same to draw whatever it holds. */
-    fill(c, n, ink) {
+    fill(c, n, ink, alpha = .5) {
       const tile = document.createElement('canvas');
       tile.width = tile.height = pitch;
       const t = tile.getContext('2d');
       t.fillStyle = ink;
       t.fillRect(inset, inset, dot, dot);
       c.fillStyle = c.createPattern(tile, 'repeat');
-      c.globalAlpha = .5;
+      c.globalAlpha = alpha;
       const full = Math.floor(n / cols) * pitch;
       c.fillRect(0, 0, cols * pitch, full);
       c.fillRect(0, full, n % cols * pitch, pitch);
@@ -61,7 +79,7 @@ function light(c, g, at, edge, ink, paper) {
 /** The big field: one run on `canvas`, and in `list` its wins' attempt numbers,
  *  each joined to its dot by a line. */
 export class Field {
-  #frame = 0;
+  #stop = () => {};
 
   constructor(run, canvas, list, caption) {
     Object.assign(this, { run, canvas, list, caption });
@@ -69,7 +87,7 @@ export class Field {
 
   /** Lay it out for the room there is now, and draw it finished. */
   lay() {
-    cancelAnimationFrame(this.#frame);
+    this.#stop();
     const { run, canvas, list } = this, scale = devicePixelRatio || 1, px = v => Math.round(v * scale);
     const small = narrow.matches, width = canvas.parentElement.clientWidth;
     const room = width - (small ? 0 : 190) - 12, left = 6, top = 8;
@@ -118,17 +136,8 @@ export class Field {
 
   /** Fill it once, from the first attempt to the last. */
   play() {
-    cancelAnimationFrame(this.#frame);
-    if (still.matches) return;
-    let start;
-    const step = now => {
-      start ??= now;
-      const done = still.matches ? 1 : Math.min(1, (now - start) / FILL_MS);
-      this.#draw(done);
-      if (done < 1) this.#frame = requestAnimationFrame(step);
-    };
-    this.#draw(0);
-    this.#frame = requestAnimationFrame(step);
+    this.#stop();
+    this.#stop = over(FILL_MS, done => this.#draw(done));
   }
 
   #draw(done) {
@@ -181,4 +190,39 @@ export function small(run, canvas, tallest) {
   c.fillStyle = ink;
   for (let x = 0; x < width; x += 6 * thin) c.fillRect(x, line - edge, 3 * thin, thin);
   light(c, g, d.wins, thin, ink, paper);
+}
+
+/** `total` plain dots, 5 px apart, across the room `canvas` has. Gives back what
+ *  draws only the first of them, for a share of 0 to 1. */
+export function plain(canvas, total) {
+  const scale = devicePixelRatio || 1, pitch = Math.max(2, Math.floor(5 * scale));
+  const cols = Math.max(1, Math.floor(canvas.parentElement.clientWidth * scale / pitch));
+  const g = grid(cols, pitch, 0, .55), ink = colour('--ink');
+  const c = sheet(canvas, cols * pitch, Math.ceil(total / cols) * pitch, scale);
+  const draw = share => {
+    c.clearRect(0, 0, canvas.width, canvas.height);
+    g.fill(c, Math.floor(total * share), ink, 1);
+  };
+  draw(1);
+  return draw;
+}
+
+/** A column of dots for each of `values`, side by side on one line; null leaves a
+ *  gap. Gives back what one dot stands for: a round number that keeps the tallest
+ *  within 70 rows. */
+export function columns(canvas, values) {
+  const scale = devicePixelRatio || 1, width = canvas.parentElement.clientWidth * scale;
+  const slot = width / values.length, across = Math.max(1, Math.min(3, Math.floor(slot / scale / 4)));
+  const pitch = Math.max(2, Math.floor(Math.min(slot / (across + .6), 5 * scale)));
+  const perDot = roundUp(Math.max(...values) / (70 * across)), ink = colour('--ink');
+  const counts = values.map(v => v == null ? 0 : Math.max(1, Math.round(v / perDot)));
+  const height = Math.ceil(Math.max(...counts) / across) * pitch;
+  const c = sheet(canvas, Math.floor(width), height, scale), g = grid(across, pitch, 0, .62);
+  // From the bottom up: the dots are turned over, which must not blur them.
+  c.imageSmoothingEnabled = false;
+  counts.forEach((n, i) => {
+    c.setTransform(1, 0, 0, -1, Math.round(i * slot), height);
+    if (n) g.fill(c, n, ink, 1);
+  });
+  return perDot;
 }
