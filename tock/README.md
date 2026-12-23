@@ -179,7 +179,8 @@ Reference timings (an Apple M1, 8 GB): prove ~21 s/proof single-threaded
 `zk-bench --submit https://nockmark.xyz` (above) is the ZK path; `ai-bench
 --submit` the AI one. The registry supplies k, the tier's target and the
 commitment, and `zk-bench` checks the commitment and target against its own
-derivation before grinding. The published rate is computed **server-side**
-from the challenge-issue → submission window, so it is a verified lower bound
-on your machine's hash rate: nothing you report can inflate it. Hardware
-strings are self-reported and labelled as such.
+derivation before grinding. The published rate is computed **server-side**,
+from the wins the registry verified and the challenge-issue → submission
+window on its own clock. Nothing you report changes it. Luck does, by about
+25% either way (one standard deviation). Hardware strings are self-reported
+and labelled as such.

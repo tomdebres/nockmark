@@ -7,8 +7,9 @@ and "what hardware mines fastest?" decides whether mining pays. Every public
 answer so far has been self-reported. Nockmark is a registry where the
 numbers are verified instead: your machine does real mining work against a
 server-issued challenge, the registry checks every proof, and your rate is
-computed from the server's own clock. The published number is a lower bound
-that nobody can inflate — including you.
+computed from the server's own clock. The rate counts the attempts your
+proofs stand for on average, not the number your machine made, so luck moves
+a run either way: one standard deviation is about 25%.
 
 - Leaderboard: https://nockmark.xyz/ (JSON at `/leaderboard?track=zk` and `?track=ai`)
 - Earnings estimates (every input published): https://nockmark.xyz/economics
@@ -116,9 +117,8 @@ for a run made the old way, grind first and prove after, which the board marks
 `--attempts <n>` to pick the tier yourself (expected grind attempts per win) or
 `--target <hex>` to pin the difficulty outright; either skips the calibration,
 including the prove.
-Choosing a tier cannot inflate a rate: an easy one earns less credit against
-that same fixed proving cost, and a hard one has to actually be ground out,
-attempt by verified attempt.
+An easier tier doesn't raise a rate: it earns less credit against that same
+fixed proving cost. A harder one takes that many more attempts.
 
 ## How submissions are verified
 
