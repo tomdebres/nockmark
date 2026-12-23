@@ -2,7 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path as AxumPath, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -612,10 +613,43 @@ fn bad(msg: String) -> (StatusCode, Json<serde_json::Value>) {
     (StatusCode::BAD_REQUEST, Json(json!({ "error": msg })))
 }
 
+/// The most `{`, `[` and `,` a submission body may hold. A client's holds 22 (ZK,
+/// k = 16) or 55 (AI, k = 16), and none of the three can occur in base64.
+pub const BODY_PUNCTUATION_MAX: usize = 4096;
+
+/// `POST /run`'s JSON body.
+///
+/// Parsed by `Json<Value>`, once a body holding far more values than any
+/// submission has been refused. Every array item and every object key follows a
+/// `{`, `[` or `,`, so counting those bounds how many values there can be;
+/// without that, 4 MiB of tiny objects takes about 400 MiB to parse. The count
+/// includes those inside strings, which only makes it stricter.
+struct SubmissionBody(serde_json::Value);
+
+#[axum::async_trait]
+impl<S: Send + Sync> FromRequest<S> for SubmissionBody {
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Response> {
+        let (parts, body) = req.into_parts();
+        let bytes = Bytes::from_request(Request::from_parts(parts.clone(), body), state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let punctuation = bytes.iter().filter(|b| matches!(b, b'{' | b'[' | b',')).count();
+        if punctuation > BODY_PUNCTUATION_MAX {
+            return Err(bad("submission body has too many JSON values".into()).into_response());
+        }
+        let Json(value) = Json::from_request(Request::from_parts(parts, Body::from(bytes)), state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        Ok(Self(value))
+    }
+}
+
 async fn submit_run(
     State(st): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
-    Json(body): Json<serde_json::Value>,
+    SubmissionBody(body): SubmissionBody,
 ) -> (axum::http::StatusCode, Json<serde_json::Value>) {
     match track_from_query(&q) {
         Err(e) => bad(e),
