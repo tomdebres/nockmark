@@ -10,6 +10,8 @@ pub mod aipow_moe;
 pub mod aipow_peak;
 pub mod economics;
 pub mod http;
+/// Size limits on a submitted jam, checked before anything decodes it.
+pub mod jam_limits;
 /// Append-only JSONL for the run stores, safe against torn writes.
 pub mod jsonl;
 pub mod kernel;

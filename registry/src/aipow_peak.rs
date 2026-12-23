@@ -8,7 +8,8 @@
 //!
 //! 1. size cap ([`AI_PEAK_SUBMISSION_BLOB_MAX`]) and the attempt index split
 //!    into `(extranonce, ordinal)`;
-//! 2. upstream's bounded decode (`decode_ai_pow_pearl_merge_artifact_jam_with_rules`,
+//! 2. our limits on what it decodes to ([`AI_PEAK_JAM_LIMITS`]), then upstream's
+//!    bounded decode (`decode_ai_pow_pearl_merge_artifact_jam_with_rules`,
 //!    Hardened) — the jet's own cue and shape limits;
 //! 3. **statement pins** ([`check_peak_statement`]): a dense (not MoE)
 //!    artifact; the dense-peak mining config (16×16 tiles over k=8192,
@@ -45,7 +46,7 @@ use ai_pow::zk_bridge::{pearl_dense_canonical_trace_height, zk_params_from_matmu
 use ai_pow_miner::certificate_noun::{
     decode_ai_pow_pearl_merge_artifact_jam_with_rules,
     verify_ai_pow_block_artifact_with_verification_rules, AiPowBlockVerifyOutcome,
-    CertificateNounLimits,
+    CertificateNounLimits, PearlMergeAiPowArtifactShape,
 };
 use ai_pow_zk::proof_rules::{ProofRules, VerificationRules};
 use ai_pow_zk::recursion::{
@@ -55,6 +56,30 @@ use ai_pow_zk::recursion::{
 use tock::aipow_peak::{
     expected_peak_header, peak_mining_config, split_attempt_index, tile_offsets,
     AI_PEAK_MAX_PATTERN_LEN, AI_PEAK_PARAMS, AI_PEAK_SUBMISSION_BLOB_MAX,
+};
+
+use crate::jam_limits::{self, JamLimits};
+
+/// What an artifact jam may decode to. Upstream's own limits are a node's (a
+/// million nodes, 64 MiB of atoms), so without these a 7 KB upload can take
+/// 31 MiB to decode and a 1 KB one 65 MiB.
+///
+/// [`decode_artifact`] applies them twice: to the jam's bytes before upstream
+/// sees them ([`crate::jam_limits`]), and `bytes` again inside upstream's
+/// decoder, which pads an array to whatever length the sender declares for it.
+///
+/// Measured on 2026-12-23 over the five fixtures and four artifacts from an M1
+/// Max run, all of one shape:
+///
+/// |       | artifacts          | limit   |
+/// |-------|--------------------|---------|
+/// | depth | 25                 | 128     |
+/// | nodes | 83                 | 512     |
+/// | bytes | 147,240 to 147,584 | 524,288 |
+pub const AI_PEAK_JAM_LIMITS: JamLimits = JamLimits {
+    depth: 128,
+    nodes: 512,
+    bytes: 512 * 1024,
 };
 
 /// The registry's dense-peak verifier setup and the digest it pins.
@@ -197,6 +222,18 @@ pub fn check_peak_statement(
     Ok(())
 }
 
+/// Step 2 of the module docs: decode an artifact jam from a client, within
+/// [`AI_PEAK_JAM_LIMITS`].
+pub fn decode_artifact(artifact_jam: &[u8]) -> Result<PearlMergeAiPowArtifactShape, String> {
+    jam_limits::measure(artifact_jam, &AI_PEAK_JAM_LIMITS).map_err(|e| format!("artifact {e}"))?;
+    let limits = CertificateNounLimits {
+        max_total_atom_bytes: AI_PEAK_JAM_LIMITS.bytes as usize,
+        ..CertificateNounLimits::default()
+    };
+    decode_ai_pow_pearl_merge_artifact_jam_with_rules(artifact_jam, limits, ProofRules::Hardened)
+        .map_err(|e| format!("artifact decode: {e:?}"))
+}
+
 /// Verify one untrusted dense-peak win against a registry challenge: the
 /// recipe in the module docs.
 pub fn verify_peak_submission(
@@ -217,11 +254,8 @@ pub fn verify_peak_submission(
     let (extranonce, ordinal) =
         split_attempt_index(attempt_index).ok_or("attempt index: extranonce does not fit u32")?;
 
-    // (2) The jet's own bounded decode.
-    let limits = CertificateNounLimits::default();
-    let artifact =
-        decode_ai_pow_pearl_merge_artifact_jam_with_rules(artifact_jam, limits, ProofRules::Hardened)
-            .map_err(|e| format!("artifact decode: {e:?}"))?;
+    // (2) Our limits, then the jet's own bounded decode.
+    let artifact = decode_artifact(artifact_jam)?;
 
     // (3) Statement pins.
     if artifact.moe.is_some() {
@@ -240,7 +274,7 @@ pub fn verify_peak_submission(
     }
     match verify_ai_pow_block_artifact_with_verification_rules(
         &artifact,
-        limits,
+        CertificateNounLimits::default(),
         challenge,
         target,
         AI_PEAK_MAX_PATTERN_LEN,

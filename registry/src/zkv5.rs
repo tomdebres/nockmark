@@ -19,7 +19,8 @@
 //! (`+verify-page-pow` and `+check-target`, hoon/apps/dumbnet). So, per win,
 //! cheapest first, in [`check_win`] and [`verify_win_native`]:
 //!
-//! 1. size cap, then cue and decode the proof;
+//! 1. size cap, then the limits on what it decodes to ([`ZK_PROOF_JAM_LIMITS`]),
+//!    then cue and decode the proof ([`decode_proof`]);
 //! 2. `version` is `%5` — consensus requires `%5` from height 147,500;
 //! 3. object 0 is a `%puzzle` (`+check-pow-puzzle`);
 //! 4. its commitment is the one derived from this challenge
@@ -63,6 +64,7 @@ use nockapp::NounAllocator;
 use noun_serde::NounDecode;
 use serde::{Deserialize, Serialize};
 
+use crate::jam_limits::{self, JamLimits};
 use crate::proving::Proving;
 use tock::zkv5::{
     belts_serde, belts_vec_serde, expected_attempts_per_win, is_based, pow_digest_of_object0,
@@ -83,6 +85,25 @@ pub const ZK_V5_WINDOW_MS: u64 = 3_600_000;
 /// Per-proof cap, enforced before any decode. A pow-len-64 proof jams to
 /// ~116 KB; 512 KiB is headroom without letting one request allocate much.
 pub const ZK_PROOF_JAM_MAX: usize = 512 * 1024;
+
+/// What a proof jam may decode to, checked on its bytes before `cue`: the size
+/// cap alone does not bound it ([`crate::jam_limits`]).
+///
+/// Measured on 2026-12-23 over the fixtures, `%5` and `%3`, from pin ed1edfcc.
+/// The puzzle is fixed, so every pow-len-64 proof has the same shape:
+///
+/// |       | pow-len 64 | pow-len 32 | limit   |
+/// |-------|------------|------------|---------|
+/// | depth | 95         | 85         | 512     |
+/// | nodes | 8,259      | 7,079      | 32,768  |
+/// | bytes | 116,120    | 102,696    | 524,288 |
+///
+/// Measure again when the pin moves: a new proof format has a new shape.
+pub const ZK_PROOF_JAM_LIMITS: JamLimits = JamLimits {
+    depth: 512,
+    nodes: 32 * 1024,
+    bytes: 512 * 1024,
+};
 
 /// A minted, not-yet-consumed v5 challenge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -315,24 +336,31 @@ fn bpoly_is_canonical(coeffs: &[Belt]) -> bool {
     }
 }
 
-/// Steps 1–9 of the module docs: everything short of STARK verification, for
-/// one proof jam against this challenge's `commitment` and `target`. Cheap
-/// (one decode, two digests), so a submission is checked in full before any
-/// verifier time is spent on it.
-pub fn check_win(commitment: &Belts5, target: &Belts5, jam: &[u8]) -> Result<CheckedWin, String> {
+/// Step 1 of the module docs: decode a proof jam from a client. Everything that
+/// decodes one goes through here, so none reaches `cue` or `Proof::from_noun`
+/// unmeasured.
+pub fn decode_proof(jam: &[u8]) -> Result<Proof, String> {
     if jam.len() > ZK_PROOF_JAM_MAX {
         return Err(format!(
             "proof jam {} bytes exceeds {ZK_PROOF_JAM_MAX}",
             jam.len()
         ));
     }
+    jam_limits::measure(jam, &ZK_PROOF_JAM_LIMITS).map_err(|e| format!("proof {e}"))?;
     let mut slab: NounSlab = NounSlab::new();
     let noun = slab
         .cue_into(jam.to_vec().into())
         .map_err(|_| "proof jam does not cue".to_string())?;
     let space = slab.noun_space();
-    let proof =
-        Proof::from_noun(&noun, &space).map_err(|e| format!("proof does not decode: {e:?}"))?;
+    Proof::from_noun(&noun, &space).map_err(|e| format!("proof does not decode: {e:?}"))
+}
+
+/// Steps 1–9 of the module docs: everything short of STARK verification, for
+/// one proof jam against this challenge's `commitment` and `target`. Cheap
+/// (one decode, two digests), so a submission is checked in full before any
+/// verifier time is spent on it.
+pub fn check_win(commitment: &Belts5, target: &Belts5, jam: &[u8]) -> Result<CheckedWin, String> {
+    let proof = decode_proof(jam)?;
     if proof.version != ProofVersion::V5 {
         return Err(format!(
             "proof version {:?}, expected V5: mainnet has taken only %5 ZK proofs since height 147,500",

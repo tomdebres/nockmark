@@ -2,11 +2,8 @@
 //! crate's kernel to check that a proof jam is a valid STARK proof.
 
 use nockapp::kernel::boot::Cli as BootCli;
-use nockapp::noun::slab::NounSlab;
-use nockapp::{NockAppError, NounAllocator};
-use noun_serde::NounDecode;
+use nockapp::NockAppError;
 use roswell::Roswell;
-use zkvm_jetpack::form::Proof;
 use zkvm_jetpack::hot::produce_prover_hot_state;
 
 pub struct Verifier {
@@ -21,12 +18,7 @@ impl Verifier {
     }
 
     pub async fn verify(&mut self, proof_jam: &[u8]) -> Result<bool, NockAppError> {
-        let mut slab: NounSlab = NounSlab::new();
-        let Ok(noun) = slab.cue_into(proof_jam.to_vec().into()) else {
-            return Ok(false);
-        };
-        let space = slab.noun_space();
-        let Ok(proof) = Proof::from_noun(&noun, &space) else {
+        let Ok(proof) = crate::zkv5::decode_proof(proof_jam) else {
             return Ok(false);
         };
         // A mangled-but-decodable proof can make the kernel poke itself
