@@ -2,7 +2,7 @@
 // and what the hardware earns. Its method and submit sections are in next.html.
 import {
   TARIFF, balance, board, clock, count, daily, day, economics, electricity, machines, month, nock,
-  opening, power, rate, second, spread, unranked, usd, wait, words,
+  opening, power, rate, second, spread, title, unranked, usd, wait, words,
 } from '/assets/numbers.js';
 import { Field, columns, narrow, over, plain, small } from '/assets/field.js';
 
@@ -42,31 +42,33 @@ const top = section('run');
 
 // ---- the run at the top
 
-const hash = r => `#run-${r.track}-${r.id}`;
+const address = r => `/${r.track}/${r.id}`;
+const HOME = 'nockmark: nockchain mining benchmarks'; // as in site.rs
 
-/** The run the address asks for, the opening one when it asks for none, and
- *  undefined when it is about something else, like #ai. `missing` says what
- *  became of a run that isn't here. */
+/** The run the address asks for, or the opening one when it asks for none or for
+ *  one that isn't here: `missing` says what became of that. */
 function asked() {
-  const first = opening(boards.zk ?? [], boards.ai ?? []);
-  const [, track, id] = location.hash.match(/^#run-(zk|ai)-(\d+)$/) ?? [];
-  if (!track) return { run: location.hash.length > 1 && current ? undefined : first };
+  const [, track, id] = location.pathname.match(/^\/(zk|ai)\/(\d+)$/) ?? [];
   const run = boards[track]?.find(r => r.id === Number(id));
   return run ? { run } : {
-    run: first,
-    missing: boards[track] ? `${track} run ${id} isn’t ranked` : `${track} run ${id} didn’t load`,
+    run: opening(boards.zk ?? [], boards.ai ?? []),
+    missing: track && `${track} run ${id} ${boards[track] ? 'isn’t ranked' : 'didn’t load'}`,
   };
 }
 
 function show({ run, missing }, { play = false, focus = false } = {}) {
-  if (run === undefined) return;
+  if (economy === undefined) return; // still loading: `load` shows it once it can
+  // A tab, a bookmark and the browser's own share button read these.
+  document.title = run && location.pathname === address(run) ? title(run) : HOME;
+  const canonical = document.querySelector('link[rel="canonical"]');
+  canonical.href = new URL(location.pathname, canonical.href);
   top.hidden = !run;
   if (!run) { current = null; return; }
   if (run !== current?.run || missing || top.querySelector('.missing')) draw(run, missing);
   if (play) current.field.play();
   if (focus) top.querySelector('h2').focus({ preventScroll: true });
   for (const a of document.querySelectorAll('.fields a')) {
-    if (a.hash === hash(run)) a.setAttribute('aria-current', 'true');
+    if (a.pathname === address(run)) a.setAttribute('aria-current', 'true');
     else a.removeAttribute('aria-current');
   }
 }
@@ -186,7 +188,7 @@ function list(track) {
 }
 
 const cell = ({ run, canvas }) => h('li', null, h('a', {
-  href: hash(run), 'aria-current': run === current?.run && 'true',
+  href: address(run), 'aria-current': run === current?.run && 'true',
 }, canvas,
   h('b', null, `${run.rank} `, typed(run.machine.name)),
   h('span', null, `${rate(run.rate)} verified`),
@@ -207,7 +209,7 @@ function row(run, most) {
   const bar = h('i');
   bar.style.setProperty('width', `${run.rate / most * 100}%`);
   return h('tr', null,
-    h('td', { class: 'l' }, `${run.rank} `, h('a', { href: hash(run) }, typed(run.machine.name)),
+    h('td', { class: 'l' }, `${run.rank} `, h('a', { href: address(run) }, typed(run.machine.name)),
       h('small', null, run.statement ?? typed(run.machine.detail))),
     td(`verified ${run.unit}`, rate(run.rate), 'rate'),
     h('td', { class: 'share' }, bar),
@@ -480,13 +482,13 @@ async function load(tracks) {
   if (current?.run !== before) current?.field.play();
 }
 
-// A run's link moves to it. Back, Forward and a typed address only change the
-// run: the browser puts the page back where it was.
+// A run's link, or the site's name, moves to it without loading the page again.
+// Back and Forward only change the run: the browser puts the page back where it was.
 addEventListener('click', event => {
-  const a = event.target.closest?.('a[href^="#run-"]');
+  const a = event.target.closest?.('a[href^="/zk/"], a[href^="/ai/"], h1 a');
   if (!a || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  if (a.hash !== location.hash) history.pushState(null, '', a.hash);
+  if (a.href !== location.href) history.pushState(null, '', a.href);
   show(asked(), { play: true, focus: true });
   scrollTo(0, 0);
 });
@@ -521,7 +523,7 @@ for (const sign of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
 }
 Promise.all([load(Object.keys(TRACKS)), loadDays()]).then(() => {
   // An address like #hardware was followed before there was a page above it.
-  if (!touched && location.hash.length > 1 && !location.hash.startsWith('#run-')) {
+  if (!touched && location.hash.length > 1) {
     section(location.hash.slice(1))?.scrollIntoView();
   }
 });

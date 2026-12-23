@@ -197,6 +197,7 @@ async fn new_pages_load_only_hashed_files_of_ours() {
         [
             "font/woff2",
             "font/woff2",
+            "image/png",
             "image/svg+xml",
             "text/css; charset=utf-8",
             "text/javascript; charset=utf-8",
@@ -239,6 +240,160 @@ async fn next_page_leaves_the_current_pages_alone() {
         );
         assert!(!String::from_utf8(body).unwrap().contains("/next"), "{path}");
     }
+}
+
+/// What a page's head says: its title, then every named `<meta>` and `<link>`.
+fn head(html: &str) -> std::collections::BTreeMap<String, String> {
+    let title = between(html, "<title>", "</title>");
+    assert_eq!(title.len(), 1, "one title: {title:?}");
+    let mut head = std::collections::BTreeMap::from([("title".into(), title[0].to_owned())]);
+    for (open, value) in [("<meta name=\"", "\" content=\""), ("<meta property=\"", "\" content=\""), ("<link rel=\"", "\" href=\"")] {
+        for tag in between(html, open, "\">") {
+            let (name, value) = tag.split_once(value).unwrap_or((tag, ""));
+            if name != "modulepreload" {
+                assert!(head.insert(name.into(), value.into()).is_none(), "two of {name}");
+            }
+        }
+    }
+    head
+}
+
+/// Seed one verified, ranked run a track on hardware called `hardware`: ZK run 1,
+/// and AI run 2 after an older, unranked AI run 1.
+async fn seed_runs_on(st: &nockmark_registry::http::AppState, hardware: &str) {
+    let (k2, new) = (1_u64 << 30, NEW_ERA_MS);
+    let pipelined = nockmark_registry::proving::Proving::Pipelined;
+    let t = tock::zkv5::target_for_attempts(k2).unwrap();
+    let mut zk = st.zk.lock().await;
+    zk.record_challenge(71, new, t, k2).unwrap();
+    let wins = vec![[1, 0, 0, 0, 0], [2, 0, 0, 0, 0]];
+    zk.commit_run(71, hardware, "v", 500, wins, new + 124_015, pipelined).unwrap().unwrap();
+    drop(zk);
+    seed_ai_run(st).await;
+    let mut ai = st.ai.lock().await;
+    let peak = tock::aipow_peak::peak_target_for_attempts(1 << 32).unwrap();
+    ai.record_challenge(72, new, None).unwrap();
+    let statement = nockmark_registry::aipow::Statement::DensePeak;
+    ai.commit_run(72, statement, hardware, "v", &peak, 500, vec![0, 1], new + 77_128, pipelined)
+        .unwrap()
+        .unwrap();
+}
+
+/// `/zk/1` and `/ai/2` are the home page with that run's own title, description and
+/// address, and nothing else changed.
+#[tokio::test]
+async fn a_runs_address_opens_the_home_page_on_it() {
+    let _guard = test_lock().lock().await;
+    let st = state().await;
+    let hardware = "NVIDIA GeForce RTX 5090 32GB · host AMD EPYC 7663 56-Core Processor / 112c";
+    seed_runs_on(&st, hardware).await;
+    let app = nockmark_registry::http::router(st);
+    let (_, home_headers, home) = get_raw(&app, "/next").await;
+    let home = String::from_utf8(home).unwrap();
+    let about = |html: &str| {
+        let (start, end) = (html.find("<title>").unwrap(), html.find("<link rel=\"icon\"").unwrap());
+        format!("{}{}", &html[..start], &html[end..])
+    };
+
+    for (path, title, described) in [
+        ("/zk/1", "RTX 5090, 17.3M hashes/s: nockmark zk run 1", "The verified rate of zk run 1, computed from 2 proofs "),
+        ("/ai/2", "RTX 5090, 234T MAC/s: nockmark ai run 2", "The verified rate of ai run 2, computed from 2 proofs "),
+    ] {
+        let (status, headers, body) = get_raw(&app, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        for name in ["content-type", "content-security-policy", "cache-control", "x-robots-tag"] {
+            assert_eq!(headers[name], home_headers[name], "{path} {name}");
+        }
+        let html = String::from_utf8(body).unwrap();
+        assert!(about(&html) == about(&home), "{path}: more than its title and the like differs");
+        let head = head(&html);
+        let address = format!("https://nockmark.xyz{path}");
+        assert_eq!((&*head["title"], &*head["og:title"]), (title, title));
+        assert_eq!((&head["canonical"], &head["og:url"]), (&address, &address));
+        assert!(head["description"].starts_with(described), "{}", head["description"]);
+        assert!(head["description"].ends_with(hardware), "{}", head["description"]);
+        assert_eq!(head["description"], head["og:description"]);
+    }
+
+    // The JSON of a run stays where it was.
+    let (status, headers, _) = get_raw(&app, "/runs/1?track=zk").await;
+    assert_eq!((status, &headers["content-type"]), (StatusCode::OK, &"application/json".parse().unwrap()));
+}
+
+/// A number with no ranked run behind it, on that board, is a 404 page: one nobody
+/// has, the other board's, an unranked run's, or one written another way.
+#[tokio::test]
+async fn an_address_without_a_run_is_a_404_page() {
+    let _guard = test_lock().lock().await;
+    let st = state().await;
+    seed_runs_on(&st, "hw").await;
+    let app = nockmark_registry::http::router(st);
+    let old = get_json(app.clone(), "/runs/1?track=ai").await;
+    assert!(old.0 == StatusCode::OK && old.1["rank"].is_null(), "ai run 1 is there, unranked: {old:?}");
+    for path in [
+        "/zk/3", "/ai/3", "/zk/2", "/ai/1", "/zk/01", "/zk/+1", "/zk/-1", "/zk/1.0", "/zk/x", "/zk/%3Cb%3E",
+        "/zk/18446744073709551617",
+    ] {
+        let (status, headers, body) = get_raw(&app, path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(headers["content-type"], "text/html; charset=utf-8", "{path}");
+        assert_eq!(headers["cache-control"], "no-cache", "{path}");
+        assert!(headers.contains_key("content-security-policy"), "{path}");
+        let html = String::from_utf8(body).unwrap();
+        assert_eq!(head(&html)["title"], "nockmark: no run here", "{path}");
+        assert!(!html.contains("canonical") && !html.contains("{about}"), "{path}");
+    }
+    // There is no third board.
+    assert_eq!(get_raw(&app, "/gpu/1").await.0, StatusCode::NOT_FOUND);
+}
+
+/// Hardware is whatever its sender typed. In a title or a description it is text:
+/// it closes no tag or attribute, opens none, and can't turn the line around.
+#[tokio::test]
+async fn hardware_holding_html_stays_text_in_a_runs_page() {
+    let _guard = test_lock().lock().await;
+    let st = state().await;
+    let hardware = "</title><script src=/x></script>\"><img src=x onerror='a()'>&lt;\u{202e}{about}";
+    seed_runs_on(&st, hardware).await;
+    let app = nockmark_registry::http::router(st);
+    let (_, _, home) = get_raw(&app, "/next").await;
+    let tags = |html: &str| html.matches('<').count();
+    for path in ["/zk/1", "/ai/2"] {
+        let (status, _, body) = get_raw(&app, path).await;
+        let html = String::from_utf8(body).unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(tags(&html), tags(std::str::from_utf8(&home).unwrap()), "{path} has another tag");
+        let escaped = "&lt;/title&gt;&lt;script src=/x&gt;&lt;/script&gt;&quot;&gt;&lt;img src=x \
+                       onerror=&#39;a()&#39;&gt;&amp;lt;{about}";
+        let head = head(&html);
+        assert!(head["title"].starts_with(escaped), "{}", head["title"]);
+        assert!(head["description"].ends_with(escaped), "{}", head["description"]);
+        assert_eq!((&head["title"], &head["description"]), (&head["og:title"], &head["og:description"]));
+    }
+}
+
+/// The new pages share one image, which a preview needs in full and at its size.
+#[tokio::test]
+async fn new_pages_have_a_share_image() {
+    let _guard = test_lock().lock().await;
+    let st = state().await;
+    seed_runs_on(&st, "hw").await;
+    let app = nockmark_registry::http::router(st);
+    let mut images = std::collections::BTreeSet::new();
+    for path in ["/next", "/next/api", "/zk/1", "/ai/2"] {
+        let head = head(&String::from_utf8(get_raw(&app, path).await.2).unwrap());
+        assert_eq!(head["canonical"], format!("https://nockmark.xyz{path}"));
+        assert_eq!(head["twitter:card"], "summary_large_image", "{path}");
+        images.insert([&head["og:image"], &head["og:image:width"], &head["og:image:height"]].map(String::from));
+    }
+    let [image, width, height] = images.pop_first().unwrap();
+    assert!(images.is_empty(), "{images:?}");
+    let (status, headers, png) =
+        get_raw(&app, image.strip_prefix("https://nockmark.xyz").unwrap()).await;
+    assert_eq!((status, &headers["content-type"]), (StatusCode::OK, &"image/png".parse().unwrap()));
+    assert!(png.starts_with(b"\x89PNG") && png.len() < 300_000, "{} bytes", png.len());
+    let side = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap()).to_string();
+    assert_eq!((side(16), side(20)), (width, height));
 }
 
 /// The new API page as written, cut at each `<section id="…">`.
@@ -390,8 +545,12 @@ async fn api_page_examples_and_links_work() {
         }
     }
 
-    // Every link within the site, on both new pages, leads somewhere.
-    for page in [include_str!("../static/next.html"), include_str!("../static/next-api.html")] {
+    // Every link within the site, on each new page, leads somewhere.
+    for page in [
+        include_str!("../static/next.html"),
+        include_str!("../static/next-api.html"),
+        include_str!("../static/next-404.html"),
+    ] {
         for href in between(page, "href=\"", "\"") {
             let (path, id) = href.split_once('#').unwrap_or((href, ""));
             let target = if path.is_empty() {

@@ -103,6 +103,14 @@ export function machine(text) {
   };
 }
 
+/** What a tab and a link preview call a run. The server writes the same one into
+ *  /zk/7 and /ai/12 (`Run::title` in site.rs), and test/run-titles.json holds both
+ *  to it. A title is plain text, so it leaves out the characters that can't be seen:
+ *  some of them reverse the reading order. */
+export const title = run => `${run.machine.name.replace(UNSEEN, '')}, ${rate(run.rate)} ${run.unit}: ` +
+  `nockmark ${run.track} run ${run.id}`;
+const UNSEEN = /[\p{Cc}\u{ad}\u{61c}\u{200b}-\u{200f}\u{2028}-\u{202e}\u{2060}-\u{206f}\u{feff}]/gu;
+
 /** The unranked rows of a board's JSON. */
 export const unranked = text => parse(text).filter(row => row.rank == null).length;
 

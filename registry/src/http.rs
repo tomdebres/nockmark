@@ -317,6 +317,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api", get(api_page))
         .route("/leaderboard", get(leaderboard))
         .route("/runs/:id", get(run_by_id))
+        .route("/zk/:id", get(zk_run_page))
+        .route("/ai/:id", get(ai_run_page))
         .route("/economics", get(economics))
         .route("/economics/history", get(economics_history))
         .merge(crate::site::routes())
@@ -1214,6 +1216,56 @@ async fn leaderboard(
     }
 }
 
+/// The ZK v5 run numbered `id`, as its board has it.
+async fn zk_run(st: &AppState, id: u64) -> Option<ZkV5LeaderboardEntry> {
+    zk_board(zk_v5_rows(st).await, Vec::new()).into_iter().find_map(|r| match r {
+        ZkBoardRow::V5(e) if e.run.id == id => Some(e),
+        _ => None,
+    })
+}
+
+/// The AI run numbered `id`, as its board has it.
+async fn ai_run(st: &AppState, id: u64) -> Option<AiLeaderboardEntry> {
+    ai_board_rows(st).await.into_iter().find(|e| e.run.id == id)
+}
+
+/// `GET /zk/:id`: the home page opened on a ranked run ([`crate::site`]). The
+/// page draws ranked runs only, so any other number is a 404 page.
+async fn zk_run_page(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    let found = match crate::site::run_id(&id) {
+        Some(id) => zk_run(&st, id).await.filter(|e| e.rank.is_some()),
+        None => None,
+    };
+    crate::site::run_page(found.as_ref().map(|e| crate::site::Run {
+        track: "zk",
+        id: e.run.id,
+        hardware: &e.run.hardware,
+        k: e.run.k,
+        rate: e.run.k as f64 * e.rates.expected_attempts_per_win
+            / (e.server_window_ms as f64 / 1000.0),
+        unit: "hashes/s",
+    }))
+}
+
+/// `GET /ai/:id`: the same for an AI run.
+async fn ai_run_page(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    let found = match crate::site::run_id(&id) {
+        Some(id) => ai_run(&st, id).await.filter(|e| e.rank.is_some()),
+        None => None,
+    };
+    crate::site::run_page(found.as_ref().map(|e| crate::site::Run {
+        track: "ai",
+        id: e.run.id,
+        hardware: &e.run.hardware,
+        k: e.run.k,
+        rate: e.run.k as f64
+            * e.rates.expected_attempts_per_win
+            * e.run.statement.mac_equiv_per_attempt()
+            / (e.server_window_ms as f64 / 1000.0),
+        unit: "MAC/s",
+    }))
+}
+
 /// `GET /runs/:id`. The tracks number runs independently, so the track picks
 /// the id space: `?track=ai`, `?track=zk` (v5), or none for the
 /// pre-Anthropos kernel runs (the links pre-M7 tock printed). A ranked row
@@ -1225,22 +1277,14 @@ async fn run_by_id(
 ) -> Response {
     match track_from_query(&q) {
         Err(e) => bad(e).into_response(),
-        Ok(Track::Ai) => match ai_board_rows(&st).await.into_iter().find(|e| e.run.id == id) {
+        Ok(Track::Ai) => match ai_run(&st, id).await {
             Some(e) => (StatusCode::OK, Json(Some(e))).into_response(),
             None => (StatusCode::NOT_FOUND, Json(None::<AiLeaderboardEntry>)).into_response(),
         },
-        Ok(Track::Zk) => {
-            let found = zk_board(zk_v5_rows(&st).await, Vec::new())
-                .into_iter()
-                .find_map(|r| match r {
-                    ZkBoardRow::V5(e) if e.run.id == id => Some(e),
-                    _ => None,
-                });
-            match found {
-                Some(e) => (StatusCode::OK, Json(Some(e))).into_response(),
-                None => (StatusCode::NOT_FOUND, Json(None::<ZkV5LeaderboardEntry>)).into_response(),
-            }
-        }
+        Ok(Track::Zk) => match zk_run(&st, id).await {
+            Some(e) => (StatusCode::OK, Json(Some(e))).into_response(),
+            None => (StatusCode::NOT_FOUND, Json(None::<ZkV5LeaderboardEntry>)).into_response(),
+        },
         Ok(Track::Untracked) => match st.kernel.lock().await.leaderboard().await {
             Ok(runs) => match runs.into_iter().find(|r| r.id == id).map(to_entry) {
                 Some(e) => (StatusCode::OK, Json(Some(e))).into_response(),

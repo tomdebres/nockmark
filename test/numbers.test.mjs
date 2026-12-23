@@ -11,7 +11,8 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const source = readFileSync(path.join(ROOT, 'registry/static/assets/numbers.js'));
 const {
   TARIFF, balance, board, clock, count, daily, day, dots, economics, electricity, machine, machines,
-  month, nock, opening, parse, pools, power, rate, roundUp, second, spread, unranked, usd, wait, words,
+  month, nock, opening, parse, pools, power, rate, roundUp, second, spread, title, unranked, usd, wait,
+  words,
 } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
 
 const saved = track =>
@@ -119,6 +120,18 @@ test('hardware is split into a name and a detail, and is only ever text', () => 
   assert.equal(machine('').name, 'unnamed');
   assert.equal(machine(' · host ').name, 'unnamed');
   assert.equal(machine(null).name, 'unnamed');
+});
+
+// The server writes the same titles, from the same file: `titles` in site.rs.
+test('a run’s title is the one in the list, and holds nothing unseen', () => {
+  const listed = JSON.parse(readFileSync(path.join(ROOT, 'test/run-titles.json'), 'utf8'));
+  for (const { track, id, hardware, rate, title: expected } of listed) {
+    const unit = { zk: 'hashes/s', ai: 'MAC/s' }[track];
+    assert.equal(title({ track, id, unit, rate, machine: machine(hardware) }), expected);
+  }
+  // The saved runs are all on it, with the titles the page gives them.
+  const titles = new Set(listed.map(r => r.title));
+  for (const r of [...zk, ...ai]) assert.ok(titles.has(title(r)), title(r));
 });
 
 test('the page opens on the fastest machine, on its run nearest average luck', () => {
