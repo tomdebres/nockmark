@@ -23,7 +23,7 @@
       <li><a href="#ai-runs"><i>GET</i> /leaderboard?track=ai</a> <span>ai runs</span></li>
       <li><a href="#one-run"><i>GET</i> /runs/:id</a> <span>one run</span></li>
       <li><a href="#economics"><i>GET</i> /economics</a> <span>difficulty, reward, price</span></li>
-      <li><a href="#history"><i>GET</i> /economics/history</a> <span>zk difficulty over time</span></li>
+      <li><a href="#history"><i>GET</i> /economics/history</a> <span>difficulty over time</span></li>
       <li><a href="#zk-challenge"><i>POST</i> /challenge?track=zk</a> <span>start a zk run</span></li>
       <li><a href="#zk-run"><i>POST</i> /run?track=zk</a> <span>send its proofs</span></li>
       <li><a href="#ai-challenge"><i>POST</i> /challenge?track=ai</a> <span>start an ai run</span></li>
@@ -264,16 +264,18 @@
   </section>
 
   <section id="history">
-    <h2>GET /economics/history <span>zk difficulty over time</span></h2>
+    <h2>GET /economics/history <span>difficulty over time</span></h2>
     <div class="doc">
       <div>
-        <p><code>?hours=</code> sets how far back it goes: 168 if left out, 2,160 at most.</p>
-        <pre>curl 'https://nockmark.xyz/economics/history?hours=720'</pre>
+        <p>ZK difficulty, or AI difficulty with <code>?track=ai</code>. <code>?hours=</code> sets how far
+          back it goes: 168 if left out, 2,160 at most.</p>
+        <pre>curl 'https://nockmark.xyz/economics/history?track=ai&amp;hours=720'</pre>
       </div>
       <dl class="keys">
         <div><dt><code>hours</code></dt><dd>how far back this answer goes</dd></div>
         <div><dt><code>points</code></dt><dd><code>[unix seconds, difficulty]</code>, oldest first, thinned
-          to 1,000 at most. Points from before block 147,500 count proofs, later ones Tip5 hashes</dd></div>
+          to 1,000 at most. ZK difficulty is expected Tip5 hashes per ZK block, or proofs before block
+          147,500. AI difficulty is expected MAC-equivalents per AI block</dd></div>
       </dl>
     </div>
   </section>

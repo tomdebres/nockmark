@@ -467,8 +467,10 @@ async fn api_page_lists_the_fields_the_server_answers_with() {
     assert_eq!(listed(page["economics"]), keys(&econ));
     let (_, retired) = get_json(app.clone(), "/economics?pps=1").await;
     assert!(page["economics"].contains("<code>pps_note</code>") && retired["pps_note"].is_string());
-    let (_, history) = get_json(app.clone(), "/economics/history").await;
-    assert_eq!(listed(page["history"]), keys(&history));
+    for track in ["", "?track=zk", "?track=ai"] {
+        let (_, history) = get_json(app.clone(), &format!("/economics/history{track}")).await;
+        assert_eq!(listed(page["history"]), keys(&history), "{track}");
+    }
 
     // The challenges. `params` is spelled out where it is described.
     let (_, zk) = post_json(app.clone(), "/challenge?track=zk", serde_json::json!({})).await;
@@ -957,6 +959,60 @@ async fn economics_unconfigured_returns_503() {
 /// block. Used as the stand-in AI difficulty here because mainnet has not
 /// yet produced an AI-PoW tip to read one from.
 const AI_ANCHOR_MAC_EQUIV_PER_BLOCK: f64 = 18_446_744_073_709_551_616.0; // 2^64
+
+/// `/economics/history` gives each track's readings out of the one file, and
+/// without a track the same answer, byte for byte, as before it took one.
+#[tokio::test]
+async fn economics_history_gives_each_track_its_own_readings() {
+    let _guard = test_lock().lock().await;
+    let st = state().await;
+    let file = st.econ_history_path();
+    let app = nockmark_registry::http::router(st);
+    let answer = |query: &'static str| {
+        let app = app.clone();
+        async move {
+            let (status, _, body) = get_raw(&app, &format!("/economics/history{query}")).await;
+            (status, String::from_utf8(body).unwrap())
+        }
+    };
+    let ok = |body: String| (StatusCode::OK, body);
+
+    // No file yet, then an empty one.
+    for made in [false, true] {
+        if made {
+            std::fs::write(&file, "").unwrap();
+        }
+        for query in ["", "?track=zk", "?track=ai"] {
+            let empty = ok(r#"{"hours":168,"points":[]}"#.into());
+            assert_eq!(answer(query).await, empty, "{query}, file: {made}");
+        }
+    }
+
+    // As the refresh loop writes them, with a torn line and a time that has only
+    // one of the two. The first pair is older than a week.
+    let now = nockmark_registry::economics::unix_now();
+    let [old, a, b, c] = [200 * 3600, 7200, 1200, 600].map(|ago| now - ago);
+    std::fs::write(&file, format!(
+        "{{\"difficulty\":80000000000000.5,\"t\":{old}}}\n{{\"ai_difficulty\":7e+21,\"t\":{old}}}\n\
+         {{\"difficulty\":83000000000000.5,\"t\":{a}}}\n{{\"ai_difficulty\":7.5e+21,\"t\":{a}}}\n\
+         {{\"difficulty\":84000000000000.5,\"t\":{b}}}\n{{\"ai_diff\n\
+         {{\"ai_difficulty\":7.25e+21,\"t\":{c}}}\n",
+    )).unwrap();
+    let zk = format!(r#"[{a},83000000000000.5],[{b},84000000000000.5]"#);
+    let ai = format!(r#"[{a},7.5e+21],[{c},7.25e+21]"#);
+    let week = |points: &str| ok(format!(r#"{{"hours":168,"points":[{points}]}}"#));
+    assert_eq!(answer("").await, week(&zk));
+    assert_eq!(answer("?track=zk").await, week(&zk));
+    assert_eq!(answer("?track=ai").await, week(&ai));
+    // `hours` goes with either.
+    let longer = |first: &str, rest: &str| ok(format!(r#"{{"hours":240,"points":[[{old},{first}],{rest}]}}"#));
+    assert_eq!(answer("?hours=240").await, longer("80000000000000.5", &zk));
+    assert_eq!(answer("?track=ai&hours=240").await, longer("7e+21", &ai));
+
+    let (status, body) = answer("?track=gpu").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, r#"{"error":"unknown track \"gpu\" (expected \"zk\" or \"ai\")"}"#);
+}
 
 fn econ_seed() -> nockmark_registry::economics::EconParams {
     nockmark_registry::economics::EconParams::seed(6_000.0, 1_228.8)

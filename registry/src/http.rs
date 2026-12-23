@@ -1450,12 +1450,18 @@ async fn economics(
 }
 
 /// Difficulty observations from this instance's refresh loop, oldest
-/// first. `?hours=` bounds the lookback (default one week, max 90 days);
-/// responses are thinned to ≤ 1000 points.
+/// first: ZK's, or AI's with `?track=ai`. `?hours=` bounds the lookback
+/// (default one week, max 90 days); responses are thinned to ≤ 1000 points.
 async fn economics_history(
     State(st): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    let kind = match track_from_query(&q) {
+        Err(e) => return bad(e),
+        Ok(Track::Ai) => crate::economics::AI_READING,
+        // With no track it has always been ZK's.
+        Ok(Track::Zk | Track::Untracked) => crate::economics::ZK_READING,
+    };
     let hours = q
         .get("hours")
         .and_then(|s| s.parse::<u64>().ok())
@@ -1466,7 +1472,7 @@ async fn economics_history(
         .map(|d| d.as_secs())
         .unwrap_or(0)
         .saturating_sub(hours * 3600);
-    match crate::economics::read_history(&st.econ_history_path(), since, 1000) {
+    match crate::economics::read_history(&st.econ_history_path(), kind, since, 1000) {
         Ok(points) => (
             StatusCode::OK,
             Json(json!({

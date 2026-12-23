@@ -544,6 +544,11 @@ fn sources(get: Option<String>, rpc_url: Option<String>, key: Option<String>) ->
     }
 }
 
+/// The key a ZK difficulty reading has in the history file.
+pub const ZK_READING: &str = "difficulty";
+/// The key an AI one has.
+pub const AI_READING: &str = "ai_difficulty";
+
 /// Poll the difficulty sources and the price feed every 10 minutes and update
 /// the shared params. Only refreshes an already-configured cache. Sources are
 /// tried in order and the first that answers wins the tick; a failure falls
@@ -653,7 +658,7 @@ async fn apply_tip(
             p.difficulty_source = Some(source.to_string());
             p.difficulty_observed_at = Some(now);
             p.difficulty_tip_timestamp = tip_timestamp;
-            ("difficulty", difficulty)
+            (ZK_READING, difficulty)
         }
         Tip::Ai {
             mac_equiv_per_block,
@@ -674,7 +679,7 @@ async fn apply_tip(
                 observed_at: now,
                 tip_timestamp,
             });
-            ("ai_difficulty", mac_equiv_per_block)
+            (AI_READING, mac_equiv_per_block)
         }
     };
     drop(guard);
@@ -700,12 +705,11 @@ pub fn age_secs(observed_at: u64) -> u64 {
 }
 
 /// One observation, `{"t":unix_secs,"<kind>":n}` per line, where `<kind>` is
-/// `difficulty` (ZK) or `ai_difficulty`. At one line per 10-minute poll this
-/// grows ~7 KB/day — no rotation needed on any horizon that matters.
+/// [`ZK_READING`] or [`AI_READING`]. At a line of each per 10-minute poll this
+/// grows ~14 KB/day — no rotation needed on any horizon that matters.
 ///
-/// The two kinds share a file but not a key, which is what keeps
-/// [`read_history`] — and the board's difficulty sparkline reading it —
-/// blind to AI lines without needing to know they exist.
+/// The two kinds share a file but not a key, which is how [`read_history`]
+/// tells them apart.
 fn append_observation(
     path: &std::path::Path,
     t: u64,
@@ -717,11 +721,12 @@ fn append_observation(
     writeln!(f, "{}", serde_json::json!({ "t": t, kind: value }))
 }
 
-/// Read ZK difficulty observations newer than `since` (unix secs), oldest
+/// Read the observations of one `kind` newer than `since` (unix secs), oldest
 /// first, thinned to at most `cap` evenly-spaced points. Unparseable lines
-/// (torn writes) and lines of another kind are skipped.
+/// (torn writes) and lines of the other kind are skipped.
 pub fn read_history(
     path: &std::path::Path,
+    kind: &str,
     since: u64,
     cap: usize,
 ) -> std::io::Result<Vec<(u64, f64)>> {
@@ -732,7 +737,7 @@ pub fn read_history(
     let pts: Vec<(u64, f64)> = raw
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter_map(|v| Some((v["t"].as_u64()?, v["difficulty"].as_f64()?)))
+        .filter_map(|v| Some((v["t"].as_u64()?, v[kind].as_f64()?)))
         .filter(|(t, _)| *t >= since)
         .collect();
     if pts.len() <= cap || cap == 0 {
@@ -1246,9 +1251,9 @@ mod tests {
         let path = std::env::temp_dir()
             .join(format!("nockmark-econ-history-test-{}.jsonl", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        assert_eq!(read_history(&path, 0, 100).unwrap(), vec![], "missing file is empty");
+        assert_eq!(read_history(&path, ZK_READING, 0, 100).unwrap(), vec![], "missing file is empty");
         for i in 0..10u64 {
-            append_observation(&path, 1000 + i, "difficulty", i as f64).unwrap();
+            append_observation(&path, 1000 + i, ZK_READING, i as f64).unwrap();
         }
         // Torn/garbage line is skipped, not fatal.
         std::fs::OpenOptions::new()
@@ -1256,15 +1261,16 @@ mod tests {
             .open(&path)
             .and_then(|mut f| std::io::Write::write_all(&mut f, b"{\"t\": 99\n"))
             .unwrap();
-        // An AI observation shares the file but not the key, so the ZK
-        // sparkline never sees it.
-        append_observation(&path, 1020, "ai_difficulty", 1.8e19).unwrap();
-        let all = read_history(&path, 0, 100).unwrap();
+        // An AI observation shares the file but not the key, so each kind is
+        // read without the other.
+        append_observation(&path, 1020, AI_READING, 1.8e19).unwrap();
+        assert_eq!(read_history(&path, AI_READING, 0, 100).unwrap(), vec![(1020, 1.8e19)]);
+        let all = read_history(&path, ZK_READING, 0, 100).unwrap();
         assert_eq!(all.len(), 10, "AI lines are not ZK difficulty points");
         assert_eq!(all[0], (1000, 0.0));
-        let since = read_history(&path, 1005, 100).unwrap();
+        let since = read_history(&path, ZK_READING, 1005, 100).unwrap();
         assert_eq!(since.len(), 5, "since-filter keeps t >= since");
-        let thinned = read_history(&path, 0, 4).unwrap();
+        let thinned = read_history(&path, ZK_READING, 0, 4).unwrap();
         assert_eq!(thinned.len(), 4);
         assert_eq!(thinned[0], (1000, 0.0), "thinning keeps the oldest point");
         assert_eq!(*thinned.last().unwrap(), (1009, 9.0), "and the newest");

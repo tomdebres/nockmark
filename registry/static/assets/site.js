@@ -1,7 +1,7 @@
 // The new home page: one run as a field, one second of each machine, both boards,
 // and what the hardware earns. Its method and submit sections are in index.html.
 import {
-  TARIFF, balance, board, clock, count, daily, day, economics, electricity, machines, month, nock,
+  TARIFF, balance, board, clock, count, day, difficulties, economics, electricity, machines, month, nock,
   opening, power, rate, second, spread, title, unranked, usd, wait, words,
 } from '/assets/numbers.js';
 import { Field, columns, narrow, over, plain, small } from '/assets/field.js';
@@ -366,62 +366,82 @@ function hardware() {
 
 // ---- difficulty
 
-let days; // each day's, or null when they didn't load
-const chart = h('canvas', { role: 'img' });
+let days; // each puzzle's by day, null for one that didn't load
+const CHARTS = { // the unit each is drawn in, and how its medians and one dot are written
+  zk: { unit: 'hashes', show: rate, round: words },
+  ai: { unit: 'MAC', show: power, round: v => power(v).replace('.00', '') },
+};
+for (const chart of Object.values(CHARTS)) {
+  chart.canvas = h('canvas', { role: 'img' });
+  chart.dot = h('span');
+}
+const readDays = track => days[track].filter(d => d.readings);
 
 function difficulty() {
   const figure = (label, value) => h('div', null, h('dt', null, label), h('dd', null, value));
-  const e = economy ?? {}, read = days?.filter(d => d.readings) ?? [];
-  const notes = !days ? ['didn’t load'] : !read.length ? ['no readings'] : [
-    'zk hashes per block, daily median', h('span', { class: 'dot' }),
-    read.length < days.length && 'gaps: no reading',
-  ];
+  const e = economy ?? {}, drawn = Object.keys(CHARTS).filter(track => days[track]?.length);
+  const notes = track => drawn.includes(track) ? [
+    `${track} ${CHARTS[track].unit} per block, daily median`, CHARTS[track].dot,
+    readDays(track).length < days[track].length && 'gaps: no reading',
+  ] : [days[track] ? `no ${track} readings` : `${track} didn’t load`];
+  const chart = track => drawn.includes(track)
+    ? [h('div', { class: 'days' }, CHARTS[track].canvas, months(days[track])), table(track)] : [];
   section('difficulty').replaceChildren(...[
-    heading('difficulty', ...notes),
+    heading('difficulty', ...notes('zk')),
     economy !== undefined && h('dl', { class: 'now' },
       figure('zk difficulty', `${rate(e.zk)} hashes/block`),
       figure('ai difficulty', `${power(e.ai)} MAC/block`),
       figure('miner’s reward a block', `${e.reward == null ? '–' : e.reward.toLocaleString('en-GB')} NOCK`),
       figure('NOCK', e.price == null ? '–' : `$${e.price.toPrecision(3)}`),
       figure('read', e.age == null ? '–' : `${wait(e.age / 86400)} ago`)),
-    !days && retry('difficulty', loadDays),
-    ...read.length ? [h('div', { class: 'days' }, chart, months()), table(read)] : [],
+    ...chart('zk'),
+    // Too few to draw is no news: today's figure is above.
+    days.ai?.length !== 0 && h('h3', null, notes('ai').map(note => note && h('span', null, note))),
+    ...chart('ai'),
+    Object.values(days).includes(null) && retry('difficulty', loadDays),
   ].filter(Boolean));
-  if (!read.length) return;
-  chart.setAttribute('aria-label', `zk difficulty by day, ${rate(read[0].median)} hashes a block on ` +
-    `${day(read[0].start)} and ${rate(read.at(-1).median)} on ${day(read.at(-1).start)}. ` +
-    'Every day is in the table below.');
+  for (const track of drawn) {
+    const { canvas, unit, show } = CHARTS[track], read = readDays(track);
+    canvas.setAttribute('aria-label', `${track} difficulty by day, ${show(read[0].median)} ${unit} a ` +
+      `block on ${day(read[0].start)} and ${show(read.at(-1).median)} on ${day(read.at(-1).start)}. ` +
+      'Every day is in the table below.');
+  }
   drawDays();
 }
 
 /** The name of each month under its first day, where there is room for it. */
-const months = () => days.map(({ start }, i) => {
+const months = days => days.map(({ start }, i) => {
   if (new Date(start).getUTCDate() !== 1 || i > days.length * .92) return null;
   const label = h('span', null, month(start));
   label.style.setProperty('left', `${i / days.length * 100}%`);
   return label;
 });
 
-const table = read => h('details', null,
-  h('summary', null, `the ${read.length} days as a table`),
-  h('table', null, thead(['day', 'median', 'readings']), h('tbody', null, read.map(d => h('tr', null,
-    h('td', { class: 'l' }, day(d.start)), h('td', null, rate(d.median)), h('td', null, count(d.readings)))))));
+const table = track => h('details', null,
+  h('summary', null, `the ${readDays(track).length} ${track} days as a table`),
+  h('table', null, thead(['day', 'median', 'readings']), h('tbody', null, readDays(track).map(d => h('tr', null,
+    h('td', { class: 'l' }, day(d.start)), h('td', null, CHARTS[track].show(d.median)),
+    h('td', null, count(d.readings)))))));
 
 function drawDays() {
-  if (!chart.isConnected) return;
-  document.querySelector('#difficulty .dot').textContent =
-    `1 dot = ${words(columns(chart, days.map(d => d.median)))} hashes`;
+  for (const [track, { canvas, dot, unit, round }] of Object.entries(CHARTS)) {
+    if (!canvas.isConnected) continue;
+    dot.textContent = `1 dot = ${round(columns(canvas, days[track].map(d => d.median)))} ${unit}`;
+  }
 }
 
 async function loadDays() {
   section('difficulty').querySelector('h2').replaceWith(heading('difficulty', 'loading'));
-  try {
-    // The longest the server gives.
-    days = daily(JSON.parse(await get('/economics/history?hours=2160', 30)).points);
-  } catch (error) {
-    console.error(error);
-    days = null;
-  }
+  const read = async track => {
+    try {
+      // The longest the server gives.
+      return JSON.parse(await get(`/economics/history?track=${track}&hours=2160`, 30)).points;
+    } catch (error) {
+      console.error(error);
+      return null;
+    }
+  };
+  days = difficulties(...await Promise.all(['zk', 'ai'].map(read)));
   difficulty();
 }
 
