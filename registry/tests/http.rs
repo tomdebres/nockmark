@@ -135,6 +135,105 @@ async fn index_page_ok() {
     assert!(html.contains("<table"));
 }
 
+/// GET through the whole router: status, headers and body.
+async fn get_raw(app: &axum::Router, path: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let res = app.clone().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
+    let (parts, body) = res.into_parts();
+    let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+    (parts.status, parts.headers, bytes.to_vec())
+}
+
+/// Every `/assets/…` address written in `text`, without a full stop after it.
+fn asset_paths(text: &str) -> Vec<String> {
+    let end = |c: char| !(c.is_ascii_alphanumeric() || "/.-_".contains(c));
+    text.match_indices("/assets/")
+        .map(|(at, _)| text[at..].split(end).next().unwrap().trim_end_matches('.').to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn next_page_loads_only_hashed_files_of_ours() {
+    let _guard = test_lock().lock().await;
+    let app = nockmark_registry::http::router(state().await);
+
+    let (status, headers, body) = get_raw(&app, "/next").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+    assert_eq!(headers["cache-control"], "no-cache");
+    assert_eq!(headers["x-robots-tag"], "noindex");
+    let policy = headers["content-security-policy"].to_str().unwrap();
+    assert!(policy.starts_with("default-src 'none'; script-src 'self'; "), "{policy}");
+    assert!(!policy.contains("unsafe") && !policy.contains("http"), "{policy}");
+    let html = String::from_utf8(body).unwrap();
+    // The policy refuses both, so either would be dead on arrival.
+    assert!(!html.contains("<style") && !html.contains("<script>"));
+
+    // Follow every address from the page through the files it names.
+    let mut queue = asset_paths(&html);
+    let mut seen = std::collections::BTreeMap::new();
+    while let Some(path) = queue.pop() {
+        if seen.contains_key(&path) {
+            continue;
+        }
+        let (status, headers, body) = get_raw(&app, &path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(headers["cache-control"], "public, max-age=31536000, immutable", "{path}");
+        assert!(!headers.contains_key("content-security-policy"), "{path}");
+        // The name carries the hash of exactly what was served.
+        let hash = blake3::hash(&body).to_hex();
+        assert!(path.contains(&format!(".{}.", &hash[..16])), "{path}: {hash}");
+        queue.extend(asset_paths(&String::from_utf8_lossy(&body)));
+        seen.insert(path, headers["content-type"].to_str().unwrap().to_owned());
+    }
+    let mut types: Vec<&str> = seen.values().map(String::as_str).collect();
+    types.sort_unstable();
+    assert_eq!(
+        types,
+        [
+            "font/woff2",
+            "font/woff2",
+            "image/svg+xml",
+            "text/css; charset=utf-8",
+            "text/javascript; charset=utf-8",
+            "text/plain; charset=utf-8",
+        ],
+        "{seen:?}"
+    );
+
+    // Anything else is a 404 that no cache keeps: a plain name, an old hash, a
+    // way out of the list.
+    for path in [
+        "/assets/site.css",
+        "/assets/site.0000000000000000.css",
+        "/assets/nope.js",
+        "/assets/..%2Fnext.html",
+    ] {
+        let (status, headers, _) = get_raw(&app, path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(headers["cache-control"], "no-store", "{path}");
+    }
+}
+
+/// `/` and `/api` have their script inline, which the new page's policy would
+/// stop, and neither says that the new page exists.
+#[tokio::test]
+async fn next_page_leaves_the_current_pages_alone() {
+    let _guard = test_lock().lock().await;
+    let app = nockmark_registry::http::router(state().await);
+    for (path, file) in [("/", "index.html"), ("/api", "api.html")] {
+        let source = std::fs::read(format!("{}/static/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let (status, headers, body) = get_raw(&app, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(body == source, "{path} is not {file} as written");
+        assert_eq!(
+            headers.keys().map(|k| k.as_str()).collect::<Vec<_>>(),
+            ["content-type", "content-length"],
+            "{path}"
+        );
+        assert!(!String::from_utf8(body).unwrap().contains("/next"), "{path}");
+    }
+}
+
 #[tokio::test]
 async fn pre_anthropos_rows_sort_by_proofs_per_sec_desc_unranked() {
     let _guard = test_lock().lock().await;
