@@ -20,6 +20,19 @@ const OURS = { zk: [5, 6, 7, 8, 9], ai: [10, 11, 12, 13, 14, 15] };
 // a trillion runs.
 const MOST = 4;
 
+// What a card draws mining ZK, in watts: its own board power, the host's left out.
+const WATTS = new Map([
+  // docs/writeups/2026-11-13-which-puzzle-should-this-card-mine.md, "Does it pay?"
+  ['RTX 5090', 476], ['RTX 4090', 450], ['RTX 3090', 308],
+  // bench-results/gpu/2026-11-15-h100/README.md, "Power"
+  ['H100 NVL', 309],
+]);
+
+/** What electricity costs until the reader says otherwise, in cents a kWh: the
+ *  U.S. residential average for August 2026, EIA Electric Power Monthly, table
+ *  5.6.A, as in the write-up. */
+export const TARIFF = 18.16;
+
 /** The JSON, with each challenge as its own digits: it is a 64-bit number, and
  *  `JSON.parse` would round it. */
 export const parse = text => JSON.parse(text.replace(/"nonce":\s*(\d+)/g, '"nonce":"$1"'));
@@ -90,21 +103,117 @@ export function machine(text) {
   };
 }
 
-/** The run the page opens on: the fastest ZK machine's, all its runs pooled, and
- *  of those the one closest to average luck, so never just its luckiest. An AI
- *  machine's when there is no ZK run to draw. */
+/** The unranked rows of a board's JSON. */
+export const unranked = text => parse(text).filter(row => row.rank == null).length;
+
+/** Runs pooled by the name of their hardware, fastest first: all the work
+ *  credited over all the time it took. AI runs are pooled by statement too, as
+ *  one machine's kernels run at very different rates. */
+export function pools(runs) {
+  const named = new Map();
+  for (const r of runs) {
+    const key = `${r.statement} ${r.machine.name}`;
+    if (!named.has(key)) named.set(key, []);
+    named.get(key).push(r);
+  }
+  return [...named.values()].map(runs => {
+    const total = of => runs.reduce((sum, r) => sum + of(r), 0);
+    // Work and earnings are both a rate × time, so each run counts by its time.
+    const pooled = of => runs.some(r => of(r) == null)
+      ? null : total(r => of(r) * r.seconds) / total(r => r.seconds);
+    const [{ track, unit, statement, machine: { name } }] = runs;
+    return {
+      track, unit, statement, name, runs,
+      rate: pooled(r => r.rate), nock: pooled(r => r.nock), usd: pooled(r => r.usd),
+      spread: 1 / Math.sqrt(total(r => r.k)),
+    };
+  }).sort((a, b) => b.rate - a.rate);
+}
+
+/** Every machine once, the best paid first: its pooled ZK runs, and its AI runs
+ *  on the kernel it is fastest with. */
+export function machines(zk, ai) {
+  const named = new Map();
+  for (const pool of [...pools(zk), ...pools(ai)]) {
+    const { name, track } = pool;
+    if (!named.has(name)) named.set(name, { name, zk: null, ai: null, watts: WATTS.get(name) ?? null });
+    named.get(name)[track] ??= pool;
+  }
+  const best = m => Math.max(m.zk?.nock ?? 0, m.ai?.nock ?? 0);
+  return [...named.values()].sort((a, b) => best(b) - best(a));
+}
+
+/** The run the page opens on: the fastest ZK machine's, and of its runs the one
+ *  closest to average luck, so never just its luckiest. An AI machine's when
+ *  there is no ZK run to draw. */
 export function opening(zk, ai) {
   const drawn = [zk, ai].map(runs => runs.filter(r => r.luck)).find(runs => runs.length) ?? [];
-  const machines = new Map();
-  for (const r of drawn) {
-    // An AI machine is one per statement: its kernels run at very different rates.
-    const key = `${r.statement} ${r.machine.name}`;
-    machines.set(key, [...machines.get(key) ?? [], r]);
+  const [fastest] = pools(drawn);
+  return fastest?.runs.sort((a, b) => Math.abs(a.luck - 1) - Math.abs(b.luck - 1))[0] ?? null;
+}
+
+/** What the page uses of `/economics`. A figure that isn't there is null. */
+export function economics(text) {
+  const e = JSON.parse(text);
+  const read = (name, age) => ({ value: e[name] ?? null, age: e[age] ?? null });
+  const all = {
+    zk: read('difficulty', 'difficulty_age_secs'),
+    ai: read('ai_difficulty_mac_equiv_per_block', 'ai_difficulty_age_secs'),
+    reward: read('block_reward_nock', 'block_reward_age_secs'),
+    price: read('nock_usd', 'nock_usd_age_secs'),
+  };
+  const ages = Object.values(all).filter(f => f.value != null).map(f => f.age);
+  return {
+    ...Object.fromEntries(Object.entries(all).map(([name, f]) => [name, f.value])),
+    /** Seconds since the oldest of them was read, or null when one doesn't say. */
+    age: ages.length && !ages.includes(null) ? Math.max(...ages) : null,
+  };
+}
+
+/** One second of each machine's kernels as dots, where a dot is the same share of
+ *  a block in both puzzles, a round number of hashes, and the fastest gets `most`
+ *  of them or fewer. Without both difficulties the AI ones can't be compared, and
+ *  have none. */
+export function second(machines, economy, most) {
+  const macs = economy?.ai && economy.zk ? economy.ai / economy.zk : null; // to one hash
+  const each = track => machines.map(m => m[track]).filter(Boolean).sort((a, b) => b.rate - a.rate);
+  const zk = each('zk').map(pool => ({ ...pool, hashes: pool.rate }));
+  const ai = each('ai').map(pool => ({ ...pool, hashes: macs && pool.rate / macs }));
+  const hashes = roundUp(Math.max(1, ...[...zk, ...ai].map(pool => pool.hashes ?? 0)) / most);
+  const count = pool => ({ ...pool, dots: pool.hashes == null ? null : Math.floor(pool.hashes / hashes) });
+  return { hashes, macs: macs && hashes * macs, zk: zk.map(count), ai: ai.map(count) };
+}
+
+/** What `watts` cost in a day at `cents` a kWh, in dollars. */
+export const electricity = (watts, cents) =>
+  watts != null && cents >= 0 ? watts * 24 / 1000 * cents / 100 : null;
+
+/** Readings, `[unix seconds, value]`, as one entry for each UTC day from the first
+ *  to the last. A day without a reading has no median. */
+export function daily(points) {
+  const days = new Map();
+  for (const [at, value] of points) {
+    const day = Math.floor(at / 86400);
+    if (!days.has(day)) days.set(day, []);
+    days.get(day).push(value);
   }
-  const total = (runs, of) => runs.reduce((sum, r) => sum + of(r), 0);
-  const pooled = runs => total(runs, r => r.rate * r.seconds) / total(runs, r => r.seconds);
-  const [fastest = []] = [...machines.values()].sort((a, b) => pooled(b) - pooled(a));
-  return fastest.sort((a, b) => Math.abs(a.luck - 1) - Math.abs(b.luck - 1))[0] ?? null;
+  if (!days.size) return [];
+  const first = Math.min(...days.keys()), last = Math.max(...days.keys());
+  return Array.from({ length: last - first + 1 }, (_, i) => {
+    const values = (days.get(first + i) ?? []).sort((a, b) => a - b), half = values.length >> 1;
+    return {
+      start: (first + i) * 86400e3,
+      readings: values.length,
+      median: values.length ? (values[half] + values.at(-half - 1)) / 2 : null,
+    };
+  });
+}
+
+/** The first of 1, 2, 5, 10, 20, 50 and so on that is `v` or more: what one dot
+ *  stands for is always a round number. */
+export function roundUp(v) {
+  const power = 10 ** Math.floor(Math.log10(v));
+  return [1, 2, 5, 10].map(n => n * power).find(n => n >= v);
 }
 
 /** A run as dots, `perExpected` of them for each win it was expected to have. A
@@ -153,6 +262,24 @@ export function nock(v) {
 export const usd = v =>
   v == null ? NONE : v < 0.001 ? '<0.001' : v < 0.1 ? v.toFixed(3) : grouped(v, 2);
 
+/** Dollars that can be none at all, or less than none: −1.85. */
+export const balance = v =>
+  v == null ? NONE : grouped(Math.round(v * 100) / 100 || 0, 2).replace('-', '−');
+
+/** A number past the letters `rate` has: 7.23×10²¹. */
+export function power(v) {
+  if (v == null) return NONE;
+  const [figures, exponent] = v.toExponential(2).split('e+');
+  return `${figures}×10${[...exponent].map(digit => '⁰¹²³⁴⁵⁶⁷⁸⁹'[digit]).join('')}`;
+}
+
+/** What `roundUp` gives, in words from a million up: 2,000, or 1 trillion. */
+export function words(v) {
+  const [size, name] = [[1e15, 'quadrillion'], [1e12, 'trillion'], [1e9, 'billion'], [1e6, 'million']]
+    .find(([size]) => v >= size) ?? [1];
+  return name ? `${count(v / size)} ${name}` : count(v);
+}
+
 /** How long a number of days is, in the unit a reader would use. */
 export function wait(days) {
   if (days == null) return NONE;
@@ -170,7 +297,11 @@ export function wait(days) {
 export const day = ms => new Date(ms).toLocaleDateString('en-GB',
   { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
-/** One standard deviation of luck over `runs`: ±25% for 16 wins. */
+/** The month a day is in, short: dec. */
+export const month = ms =>
+  new Date(ms).toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' }).toLowerCase();
+
+/** One standard deviation of luck over `runs`, or pools of them: ±25% for 16 wins. */
 export function spread(runs) {
   const all = runs.map(r => Math.round(r.spread * 100)), low = Math.min(...all), high = Math.max(...all);
   return `±${low === high ? low : `${low} to ${high}`}%`;
