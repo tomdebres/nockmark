@@ -28,12 +28,14 @@ macro_rules! file {
 
 /// Every file under `/assets/`: name, content type, contents. A file can name
 /// only files above it, whose hashes are known by then.
-const FILES: [(&str, &str, &[u8]); 6] = [
+const FILES: [(&str, &str, &[u8]); 8] = [
     file!("commit-mono-license.txt", "text/plain; charset=utf-8"),
     file!("commit-mono-400.woff2", "font/woff2"),
     file!("commit-mono-600.woff2", "font/woff2"),
     file!("icon.svg", "image/svg+xml"),
     file!("site.css", "text/css; charset=utf-8"),
+    file!("numbers.js", "text/javascript; charset=utf-8"),
+    file!("field.js", "text/javascript; charset=utf-8"),
     file!("site.js", "text/javascript; charset=utf-8"),
 ];
 
