@@ -359,8 +359,8 @@ def miner_jam_script(rev):
     its own and prints its sha256 to compare with the local one. hoonc parses
     every file under the tree it is given, and upstream ships deliberately
     unparseable fixtures in hoon/tests/compiler-errors/, which stop it with no
-    jam and exit 0 — so it compiles a copy without them, and the jam's
-    existence is checked.
+    jam and exit 0 (hoonc at ed1edfcc; at 82d5e18d it skips them) — so it
+    compiles a copy without them, and the jam's existence is checked.
     """
     nc = f"{ROOT}/nockchain"
     return f"""

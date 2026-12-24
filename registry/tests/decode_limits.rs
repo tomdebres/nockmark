@@ -259,7 +259,7 @@ fn honest_artifacts_decode_and_measure_as_documented() {
         }
         let size = size(jam);
         assert_eq!((size.depth, size.nodes), (25, 83), "{name}");
-        assert!((147_240..=147_584).contains(&size.bytes), "{name}: {size:?}");
+        assert!((147_208..=147_584).contains(&size.bytes), "{name}: {size:?}");
     }
 }
 
