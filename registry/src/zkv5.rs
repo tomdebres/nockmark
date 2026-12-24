@@ -89,8 +89,9 @@ pub const ZK_PROOF_JAM_MAX: usize = 512 * 1024;
 /// What a proof jam may decode to, checked on its bytes before `cue`: the size
 /// cap alone does not bound it ([`crate::jam_limits`]).
 ///
-/// Measured on 2026-12-23 over the fixtures, `%5` and `%3`, from pin ed1edfcc.
-/// The puzzle is fixed, so every pow-len-64 proof has the same shape:
+/// Measured on 2026-12-23 over the fixtures, `%5` and `%3`, from pin ed1edfcc,
+/// and on 2026-12-24 over seven `%5` proofs made at pin 82d5e18d: no change. The
+/// puzzle is fixed, so every pow-len-64 proof has the same shape:
 ///
 /// |       | pow-len 64 | pow-len 32 | limit   |
 /// |-------|------------|------------|---------|

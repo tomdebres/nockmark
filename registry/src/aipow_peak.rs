@@ -69,13 +69,14 @@ use crate::jam_limits::{self, JamLimits};
 /// decoder, which pads an array to whatever length the sender declares for it.
 ///
 /// Measured on 2026-12-23 over the five fixtures and four artifacts from an M1
-/// Max run, all of one shape:
+/// Max run, and on 2026-12-24 over three more, two of them made at pin 82d5e18d.
+/// All have one shape:
 ///
 /// |       | artifacts          | limit   |
 /// |-------|--------------------|---------|
 /// | depth | 25                 | 128     |
 /// | nodes | 83                 | 512     |
-/// | bytes | 147,240 to 147,584 | 524,288 |
+/// | bytes | 147,208 to 147,584 | 524,288 |
 pub const AI_PEAK_JAM_LIMITS: JamLimits = JamLimits {
     depth: 128,
     nodes: 512,

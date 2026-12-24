@@ -25,30 +25,30 @@ gpu = ["ai-pow-miner/gpu"]
 zk-gpu = ["zk-pow-miner/cuda"]
 
 [dependencies]
-nockapp = { git = "https://github.com/nockchain/nockchain", rev = "ed1edfcc988d1a6846e4dfdb10eff0fd05295ff4" }
-nockvm = { git = "https://github.com/nockchain/nockchain", rev = "ed1edfcc988d1a6846e4dfdb10eff0fd05295ff4" }
-nockvm_macros = { git = "https://github.com/nockchain/nockchain", rev = "ed1edfcc988d1a6846e4dfdb10eff0fd05295ff4" }
-zkvm-jetpack = { git = "https://github.com/nockchain/nockchain", rev = "ed1edfcc988d1a6846e4dfdb10eff0fd05295ff4" }
+nockapp = { git = "https://github.com/nockchain/nockchain", rev = "82d5e18d6b2a47f61ee97c9aa017eecdbbc369a1" }
+nockvm = { git = "https://github.com/nockchain/nockchain", rev = "82d5e18d6b2a47f61ee97c9aa017eecdbbc369a1" }
+nockvm_macros = { git = "https://github.com/nockchain/nockchain", rev = "82d5e18d6b2a47f61ee97c9aa017eecdbbc369a1" }
+zkvm-jetpack = { git = "https://github.com/nockchain/nockchain", rev = "82d5e18d6b2a47f61ee97c9aa017eecdbbc369a1" }
 # M5 AI-PoW track: `zk` pulls ai-pow-zk + bincode into ai-pow's zk_bridge;
 # `parallel` mirrors the production rayon prover. `recursion` = the compact
 # final-layer batch-STARK certificate APIs.
-ai-pow = { git = "https://github.com/nockchain/nockchain", rev = "ed1edfcc988d1a6846e4dfdb10eff0fd05295ff4", features = ["zk", "parallel"] }
-ai-pow-zk = { git = "https://github.com/nockchain/nockchain", rev = "ed1edfcc988d1a6846e4dfdb10eff0fd05295ff4", features = ["recursion"] }
+ai-pow = { git = "https://github.com/nockchain/nockchain", rev = "82d5e18d6b2a47f61ee97c9aa017eecdbbc369a1", features = ["zk", "parallel"] }
+ai-pow-zk = { git = "https://github.com/nockchain/nockchain", rev = "82d5e18d6b2a47f61ee97c9aa017eecdbbc369a1", features = ["recursion"] }
 # M6 Phase B: the canonical-MoE statement mainnet GPU miners actually run.
 # `node` is the feature gate on upstream's `canonical` + `run` modules (the
 # grind template, the jackpot evaluator, the block prover and the grind
 # threshold all live behind it); it also pulls the gRPC/nockapp tree, which
 # tock already links for the ZK track.
-ai-pow-miner = { git = "https://github.com/nockchain/nockchain", rev = "ed1edfcc988d1a6846e4dfdb10eff0fd05295ff4", features = ["node"] }
+ai-pow-miner = { git = "https://github.com/nockchain/nockchain", rev = "82d5e18d6b2a47f61ee97c9aa017eecdbbc369a1", features = ["node"] }
 # M7 step 3: the ZK v5 track uses upstream's own V5 digest, base-p target
 # comparison and CUDA search (`zk_pow_miner::v5`, `::cuda`) on BOTH sides —
 # the client grinds with them and the registry checks with them. Its
 # `kernels-open-miner` dep is patched to an empty stub below.
-zk-pow-miner = { git = "https://github.com/nockchain/nockchain", rev = "ed1edfcc988d1a6846e4dfdb10eff0fd05295ff4" }
+zk-pow-miner = { git = "https://github.com/nockchain/nockchain", rev = "82d5e18d6b2a47f61ee97c9aa017eecdbbc369a1" }
 # Tip5 sponge primitives (object-0 digest re-derivation) and upstream's
 # vendored bignum (targets are integers below p^5 ≈ 2^320).
-nockchain-math = { git = "https://github.com/nockchain/nockchain", rev = "ed1edfcc988d1a6846e4dfdb10eff0fd05295ff4" }
-ibig = { git = "https://github.com/nockchain/nockchain", rev = "ed1edfcc988d1a6846e4dfdb10eff0fd05295ff4" }
+nockchain-math = { git = "https://github.com/nockchain/nockchain", rev = "82d5e18d6b2a47f61ee97c9aa017eecdbbc369a1" }
+ibig = { git = "https://github.com/nockchain/nockchain", rev = "82d5e18d6b2a47f61ee97c9aa017eecdbbc369a1" }
 # ZK v5 challenge derivation, the same plain hash the AI track uses.
 blake3 = "1"
 # Wire codec of the AI-track submission blob (same codec family the compact

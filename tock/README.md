@@ -35,21 +35,21 @@ nockchain repo). hoonc quirks:
   directory part of `--output`).
 - `--new` needs an empty data dir, and a data dir cannot be reused: use a
   fresh one per kernel and per attempt.
-- It parses every file under the tree it is given. Since `ed1edfcc` that
-  includes deliberately unparseable fixtures in `hoon/tests/compiler-errors/`,
-  which stop it **without a jam and with exit status 0**. Compile from a copy
-  of the tree without them (`-L`: `hoon/common/hoon.hoon` is a symlink), and
-  check the jam exists afterwards.
+- It parses every file under the tree it is given, and one it can't parse stops
+  it **without a jam and with exit status 0**. `hoon/tests/compiler-errors/`
+  holds such files on purpose. The pinned hoonc skips them, the one at
+  `ed1edfcc` did not, so compile from a copy of the tree without them (`-L`:
+  `hoon/common/hoon.hoon` is a symlink), and check the jam exists afterwards.
 
 ```sh
 cd "$NOCKCHAIN"   # checked out at the rev pinned in Cargo.toml
 cargo build --release -p hoonc
 B=$(mktemp -d) && cp -RL hoon "$B/hoon" && rm -rf "$B/hoon/tests/compiler-errors"
 cd "$B"
-# miner kernel (the prover — the kernel mainnet mining uses), ~8 min at ed1edfcc
+# miner kernel (the prover — the kernel mainnet mining uses), ~6 min at 82d5e18d
 "$NOCKCHAIN/target/release/hoonc" --new --data-dir "$B/data-miner" \
   --output miner.jam hoon/apps/dumbnet/miner.hoon hoon
-# roswell kernel (test harness exposing %verify-proof), ~30 min at ed1edfcc
+# roswell kernel (test harness exposing %verify-proof), ~26 min at 82d5e18d
 "$NOCKCHAIN/target/release/hoonc" --new --data-dir "$B/data-roswell" \
   --output roswell.jam hoon/apps/roswell/roswell.hoon hoon
 ls -l miner.jam roswell.jam && mv miner.jam roswell.jam <nockmark>/tock/assets/

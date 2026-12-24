@@ -130,7 +130,7 @@ ZK track (`zk-bench`):
    precomputed.
 2. `tock` grinds nonces against that commitment and target, then proves k
    winners as `%5` proofs (pow-len 64, miner kernel pinned at nockchain
-   `ed1edfcc`).
+   `82d5e18d`).
 3. `POST /run?track=zk` submits the proofs. For each, the registry re-derives
    the Tip5 hash from the proof's own object 0 the way consensus does, checks
    the version (`%5`), the commitment, the length and the target, then
