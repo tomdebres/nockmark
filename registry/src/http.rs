@@ -257,13 +257,31 @@ impl AppState {
         data_dir: &Path,
         k: u64,
     ) -> Result<Self, nockapp::NockAppError> {
+        let kernel = RegistryKernel::boot(jam, data_dir).await?;
+        let verifier = Verifier::boot().await?;
+        Self::with_kernels(
+            Arc::new(Mutex::new(kernel)),
+            Arc::new(Mutex::new(verifier)),
+            data_dir,
+            k,
+        )
+    }
+
+    /// The state around two kernels already booted, with its stores read from
+    /// `data_dir`. Booting them is nearly all that a boot costs, so tests share a pair.
+    pub fn with_kernels(
+        kernel: Arc<Mutex<RegistryKernel>>,
+        verifier: Arc<Mutex<Verifier>>,
+        data_dir: &Path,
+        k: u64,
+    ) -> Result<Self, nockapp::NockAppError> {
         let ai = crate::aipow::AiStore::load(crate::aipow::AiStore::path_in(data_dir))
             .map_err(|e| nockapp::NockAppError::OtherError(format!("ai store load: {e}")))?;
         let zk = crate::zkv5::ZkV5Store::load(crate::zkv5::ZkV5Store::path_in(data_dir))
             .map_err(|e| nockapp::NockAppError::OtherError(format!("zk v5 store load: {e}")))?;
         Ok(Self {
-            kernel: Arc::new(Mutex::new(RegistryKernel::boot(jam, data_dir).await?)),
-            verifier: Arc::new(Mutex::new(Verifier::boot().await?)),
+            kernel,
+            verifier,
             limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(60))),
             k,
             econ: Arc::new(tokio::sync::RwLock::new(crate::economics::from_env())),
