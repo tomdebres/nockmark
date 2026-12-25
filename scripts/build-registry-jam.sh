@@ -17,10 +17,11 @@ HOONC="$NOCKCHAIN/target/release/hoonc"
 BUILD="$ROOT/target/hoon-build"
 rm -rf "$BUILD" && mkdir -p "$BUILD"
 # -L: hoon/common/hoon.hoon is a relative symlink into crates/. hoonc parses
-# every file under the tree it is given, and since ed1edfcc that includes
-# hoon/tests/compiler-errors/, deliberately unparseable fixtures that stop the
-# build without a jam (and with exit status 0). Nothing imports them, so they
-# go; the rest of hoon/tests/ stays (roswell.hoon imports from it).
+# every file under the tree it is given, and one it can't parse stops the build
+# without a jam (and with exit status 0). hoon/tests/compiler-errors/ holds such
+# files on purpose: hoonc at 82d5e18d skips them, at ed1edfcc it did not. Nothing
+# imports them, so they go; the rest of hoon/tests/ stays (roswell.hoon imports
+# from it).
 cp -RL "$NOCKCHAIN/hoon" "$BUILD/hoon"
 rm -rf "$BUILD/hoon/tests/compiler-errors"
 cp "$ROOT/hoon/registry.hoon" "$BUILD/hoon/apps/registry.hoon"

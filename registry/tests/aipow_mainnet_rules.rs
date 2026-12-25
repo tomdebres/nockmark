@@ -1,6 +1,6 @@
 //! Mainnet's current AI admission rules, checked on REAL canonical-MoE
-//! certificates rather than by reading upstream code (M7 step 2, pin
-//! ed1edfcc).
+//! certificates rather than by reading upstream code (M7 step 2),
+//! at whatever nockchain commit is pinned.
 //!
 //! - Height 154,500: `ProofRules::Hardened`. Legacy certificates are
 //!   inadmissible.

@@ -20,7 +20,7 @@ pub const DEFAULT_POW_LEN: u64 = 64;
 
 /// The nockchain commit the kernel jams are built from — the single
 /// source of truth for the prover_version submitted with runs.
-pub const NOCKCHAIN_PIN: &str = "ed1edfcc";
+pub const NOCKCHAIN_PIN: &str = "82d5e18d";
 
 /// Proof version of the `prove` command: complete `%3` proofs, the
 /// mainnet ZK proof from the Zoe fork (height 119,400) until Anthropos
