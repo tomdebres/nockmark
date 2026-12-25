@@ -159,8 +159,9 @@ if [ "$mode" = full ]; then
   export TMPDIR="$run_tmp"
   # Each AI verifier context is built once a run, by the first test file that
   # needs it, and loaded by the others (registry/tests/common/mod.rs).
-  export NOCKMARK_TEST_CONTEXTS="$run_tmp/ai-contexts"
-  mkdir "$NOCKMARK_TEST_CONTEXTS"
+  # CI names a folder, to hand one from part 2 to part 4 (ci.yml).
+  export NOCKMARK_TEST_CONTEXTS="${NOCKMARK_TEST_CONTEXTS:-$run_tmp/ai-contexts}"
+  mkdir -p "$NOCKMARK_TEST_CONTEXTS"
   # registry compiles roswell.jam in (KERNEL_JAM_PATH, registry/.cargo) and its
   # tests boot registry.jam; both are gitignored under tock/assets/. Seed them
   # from the committed deploy/assets/ copies, the ones production runs, only
