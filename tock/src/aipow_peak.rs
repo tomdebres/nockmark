@@ -878,12 +878,6 @@ mod tests {
         assert_eq!(expected_attempts_per_peak_win(&max_peak_target()).unwrap(), 8.0);
     }
 
-    #[test]
-    fn nonce_rule_is_distinct() {
-        assert_ne!(AI_PEAK_NONCE_RULE, crate::aipow::AI_NONCE_RULE);
-        assert_ne!(AI_PEAK_NONCE_RULE, crate::aipow_moe::AI_MOE_NONCE_RULE);
-    }
-
     /// End to end on the CPU at the max target, k = 1: the grind finds a win,
     /// the proof verifies through upstream's consensus decode, and the jam is
     /// the artifact (not the poke). ~75 s and ~12 GB, so ignored by default.

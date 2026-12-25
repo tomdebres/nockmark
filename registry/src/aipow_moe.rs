@@ -387,6 +387,7 @@ mod tests {
     /// what it sets.)
     #[test]
     fn moe_target_env_default() {
+        let _env = crate::aipow::TEST_ENV.lock().unwrap();
         std::env::remove_var("NOCKMARK_AI_MOE_TARGET");
         assert_eq!(
             moe_target_from_env(),

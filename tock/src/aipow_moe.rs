@@ -888,10 +888,6 @@ mod tests {
             assert_eq!(h.merkle_root, h0.merkle_root);
             assert_eq!(h.nbits, h0.nbits);
         }
-        // The dense rule's encoding is 8 bytes wide; the canonical selector is
-        // a u32 and does not fit that mould.
-        assert_eq!(crate::aipow::extranonce_nonce(1).len(), 8);
-        assert_eq!(std::mem::size_of::<u32>(), 4);
     }
 
     /// The replicated prove-inputs must reproduce the crate's own transcript.

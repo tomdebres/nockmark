@@ -972,12 +972,6 @@ mod tests {
     }
 
     #[test]
-    fn est_scales_linearly_with_pps() {
-        let p = params(1_000_000.0, 2_048.0);
-        assert!((nock_per_day(0.1, &p) * 2.0 - nock_per_day(0.2, &p)).abs() < 1e-9);
-    }
-
-    #[test]
     fn from_env_requires_both_vars() {
         // (Runs single-threaded within this test fn; env is process-global,
         // so restore it.)

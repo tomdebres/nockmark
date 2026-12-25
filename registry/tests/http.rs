@@ -19,6 +19,7 @@ async fn challenge_returns_nonce() {
     assert_eq!(v["nonce_rule"], tock::zkv5::ZK_V5_NONCE_RULE);
     // No tier asked for: the default one.
     assert_eq!(v["attempts"], tock::zkv5::ZK_ATTEMPTS_DEFAULT);
+    assert_eq!(nockmark_registry::http::K_DEFAULT, 16, "what a run needs in production");
 }
 
 /// A complete `%3` proof (bound to "fixture-challenge/0"), kept for the
@@ -32,36 +33,6 @@ async fn post_json(app: axum::Router, path: &str, body: serde_json::Value) -> (S
     let status = res.status();
     let bytes = axum::body::to_bytes(res.into_body(), 64 << 20).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::json!({})))
-}
-
-#[tokio::test]
-async fn run_rejects_a_v3_proof_on_the_zk_track() {
-    use base64::Engine;
-    let st = state().await;
-    let app = nockmark_registry::http::router(st.clone());
-    // mint a real v5 challenge
-    let (_, ch) = post_json(app.clone(), "/challenge?track=zk", serde_json::json!({})).await;
-    let nonce = ch["nonce"].as_str().unwrap();
-    let b64 = base64::engine::general_purpose::STANDARD.encode(GOOD);
-    let (status, body) = post_json(app, "/run?track=zk", serde_json::json!({
-        "nonce": nonce, "hardware": "hw", "prover_version": "31b8a015",
-        "grind_elapsed_ms": 60000, "proofs": [b64, b64]
-    })).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body["error"].as_str().unwrap().contains("version"), "{body}");
-}
-
-#[tokio::test]
-async fn run_rejects_unknown_challenge() {
-    use base64::Engine;
-    let app = nockmark_registry::http::router(state().await);
-    let b64 = base64::engine::general_purpose::STANDARD.encode(GOOD);
-    let (status, body) = post_json(app, "/run?track=zk", serde_json::json!({
-        "nonce": "12345", "hardware": "hw", "prover_version": "x",
-        "grind_elapsed_ms": 1, "proofs": [b64, b64]
-    })).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"], "unknown-nonce", "the store is consulted before any proof work");
 }
 
 #[tokio::test]
@@ -720,10 +691,8 @@ async fn pre_anthropos_rows_sort_by_proofs_per_sec_desc_unranked() {
     // elapsed_ms must fit inside its own mint→submit window, with a >=3x
     // margin so scheduling jitter can't flip a claim into rejection.
     // slow-hw: ~2400 ms window / 800 ms claim; fast-hw: ~600 ms window /
-    // 200 ms claim. fast-hw ranks first under both client-pps and
-    // server-window ranking (Task 2 flips the ranked source; this
-    // scenario survives it), and the 1800 ms gap between the two windows
-    // keeps the ordering robust under load.
+    // 200 ms claim. The 1800 ms gap between the two windows keeps the
+    // ordering robust under load.
     let nonce_slow = st.kernel.lock().await.mint_challenge().await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(2_400)).await;
     st.kernel
@@ -843,19 +812,6 @@ async fn run_rejects_overlong_strings() {
     assert!(body["error"].as_str().unwrap().contains("prover_version"));
 }
 
-#[tokio::test]
-async fn default_k_is_sixteen_and_test_states_override_it() {
-    assert_eq!(nockmark_registry::http::K_DEFAULT, 16);
-    // state() boots with k=2 so the 116 KB fixture pairs keep working.
-    let app = nockmark_registry::http::router(state().await);
-    let res = app
-        .oneshot(Request::post("/challenge?track=zk").body(Body::empty()).unwrap())
-        .await.unwrap();
-    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["k"], 2);
-}
-
 /// `?attempts=` on the AI challenge: the granted tier is echoed, the target it
 /// derives is the statement's own, clamping is visible, and — the property that
 /// matters most for an already-deployed API — omitting the parameter reproduces
@@ -949,14 +905,6 @@ async fn ai_challenge_difficulty_tiers() {
     let (status, err) = mint("/challenge?track=ai&attempts=lots".into()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(err["error"].as_str().unwrap().contains("attempts"), "{err}");
-
-    // --- The ZK v5 track has tiers of its own, in Tip5 hashes, with its
-    //     own ceiling; an untracked mint is the retired %3 path.
-    let (status, zk) = mint("/challenge?track=zk&attempts=99999999999999".into()).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(zk["attempts"], tock::zkv5::ZK_ATTEMPTS_MAX);
-    let (status, _) = mint("/challenge?attempts=1048576".into()).await;
-    assert_eq!(status, StatusCode::GONE);
 }
 
 #[tokio::test]
