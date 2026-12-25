@@ -5,4 +5,6 @@
 # Rows that count only when a file is deleted (the tests) can't be said here.
 /.github/** @tomdebres
 /scripts/risk-tier.mjs @tomdebres
+/scripts/review-*.mjs @tomdebres
+/verify @tomdebres
 /scripts/publish-check.mjs @tomdebres
