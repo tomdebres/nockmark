@@ -8,6 +8,8 @@
 //! * Every rejection the registry adds fires on a real artifact, each with its
 //!   own reason, so disabling any one check changes the outcome of its test.
 
+mod common;
+
 use std::sync::OnceLock;
 
 use ai_pow_miner::certificate_noun::{
@@ -51,12 +53,16 @@ fn manifest() -> Manifest {
     }
 }
 
+/// The verifier, its context derived or, in a `./verify` that has done so, loaded.
 fn verifier() -> &'static AiPeakVerifier {
     static V: OnceLock<AiPeakVerifier> = OnceLock::new();
     V.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        common::take_contexts(dir.path());
         let t = std::time::Instant::now();
-        let v = AiPeakVerifier::build().expect("derive the dense-peak verifier context");
-        eprintln!("dense-peak context derived in {:.2}s", t.elapsed().as_secs_f64());
+        let v = AiPeakVerifier::load_or_build(dir.path()).expect("the dense-peak verifier context");
+        eprintln!("dense-peak context ready in {:.2}s", t.elapsed().as_secs_f64());
+        common::keep_contexts(dir.path());
         v
     })
 }

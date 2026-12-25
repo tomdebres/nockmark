@@ -9,6 +9,8 @@
 //! AI store before boot, which is how a registry that never minted it can take
 //! the fixture proofs. Run with RUST_MIN_STACK=8388608.
 
+mod common;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -81,6 +83,7 @@ async fn dense_peak_mint_bind_accept_and_rank() {
         ),
     )
     .unwrap();
+    common::take_contexts(dir.path());
     let jam = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../tock/assets/registry.jam"

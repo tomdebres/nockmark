@@ -122,6 +122,11 @@ step 'number rules (node --test test/numbers.test.mjs)' \
 
 if [ "$mode" = full ]; then
   # ---- full only: slow, or needs something shared -------------------------
+  # A compile and proofs on every core: on the Studio they wait their turn.
+  heavy=$HOME/.local/bin/heavy
+  if [ -x "$heavy" ] && HEAVY_RUN=$("$heavy" --label 'nockmark ./verify' --for $$); then
+    export HEAVY_RUN
+  fi
   # The pinned nightly (rust-toolchain is not a rustup install on the Studio:
   # see tock/README.md), when it is there; otherwise whatever cargo is on PATH.
   tc="$HOME/.rustup/toolchains/nightly-2026-04-03-aarch64-apple-darwin/bin"
@@ -130,6 +135,9 @@ if [ "$mode" = full ]; then
   # One target dir for both crates (registry depends on tock), inside this
   # checkout so it goes when the worktree does. Cold: ~minutes; warm: seconds.
   export CARGO_TARGET_DIR="$PWD/target"
+  # Line tables only, as in CI: backtraces keep file:line, and the dozen test
+  # binaries that each link the prover stack don't carry full DWARF.
+  export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}
   # The registry tests leak their NockApp data dirs on purpose
   # (std::mem::forget(dir) in registry/tests/*.rs: dropping one under a
   # running NockApp aborts), ~0.5 GB of .tmpXXXXXX a run. On 2026-11-12 they
@@ -143,6 +151,10 @@ if [ "$mode" = full ]; then
   trap 'exit 130' INT
   trap 'exit 143' TERM
   export TMPDIR="$run_tmp"
+  # Each AI verifier context is built once a run, by the first test file that
+  # needs it, and loaded by the others (registry/tests/common/mod.rs).
+  export NOCKMARK_TEST_CONTEXTS="$run_tmp/ai-contexts"
+  mkdir "$NOCKMARK_TEST_CONTEXTS"
   # registry compiles roswell.jam in (KERNEL_JAM_PATH, registry/.cargo) and its
   # tests boot registry.jam; both are gitignored under tock/assets/. Seed them
   # from the committed deploy/assets/ copies, the ones production runs, only

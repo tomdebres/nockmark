@@ -17,7 +17,7 @@
 //! registry, for what only the handler does (dedupe, order, count, the
 //! consensus Hoon verifier, the board).
 
-use std::sync::OnceLock;
+mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -214,15 +214,9 @@ fn rejects_garbage_and_oversize() {
 // Through HTTP
 // ---------------------------------------------------------------------------
 
-/// One booted kernel + roswell per test at a time (they allocate huge stacks).
-fn test_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
-/// A registry with k = 2 and challenges A and B pending at the fixture tier,
-/// issued now (seeded into the store, as if minted).
-async fn state() -> nockmark_registry::http::AppState {
+/// Stores with challenges A and B pending at the fixture tier, issued now (as if
+/// minted).
+fn seeded() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     {
         let mut s = nockmark_registry::zkv5::ZkV5Store::load(
@@ -233,15 +227,7 @@ async fn state() -> nockmark_registry::http::AppState {
         s.record_challenge(NONCE_A, now, tb(), TIER).unwrap();
         s.record_challenge(NONCE_B, now, tb(), TIER).unwrap();
     }
-    let jam = std::path::Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../tock/assets/registry.jam"
-    ));
-    let st = nockmark_registry::http::AppState::boot_with_k(jam, dir.path(), 2)
-        .await
-        .unwrap();
-    std::mem::forget(dir); // the kernel's checkpoints live there
-    st
+    dir
 }
 
 /// Each POST from its own client address: the POST routes are rate-limited
@@ -308,8 +294,7 @@ async fn rejected(app: &axum::Router, nonce: u64, proofs: &[&[u8]], needle: &str
 
 #[tokio::test]
 async fn challenge_is_derived_from_the_nonce_and_v3_is_retired() {
-    let _g = test_lock().lock().await;
-    let app = nockmark_registry::http::router(state().await);
+    let app = nockmark_registry::http::router(common::state_in(seeded()).await);
     let (status, ch) = post(
         app.clone(),
         "/challenge?track=zk&attempts=5000",
@@ -375,8 +360,7 @@ async fn challenge_is_derived_from_the_nonce_and_v3_is_retired() {
 /// challenge: rejections must not burn it.
 #[tokio::test]
 async fn run_rejections_then_acceptance_and_the_board() {
-    let _g = test_lock().lock().await;
-    let st = state().await;
+    let st = common::state_with_own_kernel_in(seeded()).await;
     let app = nockmark_registry::http::router(st.clone());
 
     // A pre-Anthropos row in the kernel, which must stay listed but unranked.

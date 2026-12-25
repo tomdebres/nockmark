@@ -10,6 +10,8 @@
 //! (~25-30 s, on the rejection path so it is paid exactly once). Run with
 //! RUST_MIN_STACK=8388608.
 
+mod common;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -60,6 +62,7 @@ async fn canonical_moe_golden_path_tamper_and_replay() {
     std::env::set_var("NOCKMARK_AI_K", K.to_string());
 
     let dir = tempfile::tempdir().unwrap();
+    common::take_contexts(dir.path());
     let jam = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../tock/assets/registry.jam"

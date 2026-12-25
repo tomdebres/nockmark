@@ -19,6 +19,8 @@
 //! is exercised exactly once, on the rejection path). Comparable to the
 //! existing 52 s verifier suite. Run with RUST_MIN_STACK=8388608.
 
+mod common;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -68,6 +70,7 @@ async fn ai_golden_path_tamper_and_replay() {
     std::env::set_var("NOCKMARK_AI_K", K.to_string());
 
     let dir = tempfile::tempdir().unwrap();
+    common::take_contexts(dir.path());
     let jam = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../tock/assets/registry.jam"
@@ -203,6 +206,7 @@ async fn ai_golden_path_tamper_and_replay() {
     );
     // The context blob was persisted for the next boot's fast path.
     assert!(nockmark_registry::aipow::AiVerifier::context_path(&data_dir).exists());
+    common::keep_contexts(&data_dir);
 
     // 5. Replaying the nonce is rejected by the store.
     let (status, res) = req_json(app.clone(), "POST", "/run?track=ai", Some(body)).await;

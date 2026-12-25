@@ -1,36 +1,12 @@
-use std::sync::OnceLock;
-
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt; // add tower = "0.5" to [dependencies]
 
-// Booting a kernel+verifier pair allocates a huge NockStack per instance;
-// doing that concurrently across this file's #[tokio::test] functions (the
-// default test runner runs them in parallel threads) reliably aborts the
-// process. Serialize the whole test bodies on a single async lock so only
-// one kernel/verifier pair is ever booted at a time.
-fn test_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
-async fn state() -> nockmark_registry::http::AppState {
-    state_in(tempfile::tempdir().unwrap()).await
-}
-
-/// Boot in `dir`, which a test may have seeded with store files first.
-async fn state_in(dir: tempfile::TempDir) -> nockmark_registry::http::AppState {
-    let jam = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../tock/assets/registry.jam"));
-    let state = nockmark_registry::http::AppState::boot_with_k(jam, dir.path(), 2).await.unwrap();
-    // leak: kernel checkpoints live here; dropping would delete the dir under
-    // the running NockApp (SIGABRT)
-    std::mem::forget(dir);
-    state
-}
+mod common;
+use common::{state, state_in, state_with_own_kernel};
 
 #[tokio::test]
 async fn challenge_returns_nonce() {
-    let _guard = test_lock().lock().await;
     let app = nockmark_registry::http::router(state().await);
     let res = app
         .oneshot(Request::post("/challenge?track=zk").body(Body::empty()).unwrap())
@@ -61,7 +37,6 @@ async fn post_json(app: axum::Router, path: &str, body: serde_json::Value) -> (S
 #[tokio::test]
 async fn run_rejects_a_v3_proof_on_the_zk_track() {
     use base64::Engine;
-    let _guard = test_lock().lock().await;
     let st = state().await;
     let app = nockmark_registry::http::router(st.clone());
     // mint a real v5 challenge
@@ -79,7 +54,6 @@ async fn run_rejects_a_v3_proof_on_the_zk_track() {
 #[tokio::test]
 async fn run_rejects_unknown_challenge() {
     use base64::Engine;
-    let _guard = test_lock().lock().await;
     let app = nockmark_registry::http::router(state().await);
     let b64 = base64::engine::general_purpose::STANDARD.encode(GOOD);
     let (status, body) = post_json(app, "/run?track=zk", serde_json::json!({
@@ -93,7 +67,6 @@ async fn run_rejects_unknown_challenge() {
 #[tokio::test]
 async fn run_rejects_zero_grind_elapsed_ms() {
     use base64::Engine;
-    let _guard = test_lock().lock().await;
     let app = nockmark_registry::http::router(state().await);
     let b64 = base64::engine::general_purpose::STANDARD.encode(GOOD);
     // 0 must be rejected before any verify: it would make the grind rate
@@ -108,7 +81,6 @@ async fn run_rejects_zero_grind_elapsed_ms() {
 
 #[tokio::test]
 async fn leaderboard_empty_initially() {
-    let _guard = test_lock().lock().await;
     let app = nockmark_registry::http::router(state().await);
     let res = app
         .oneshot(Request::get("/leaderboard").body(Body::empty()).unwrap())
@@ -138,7 +110,6 @@ fn asset_paths(text: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn pages_load_only_hashed_files_of_ours() {
-    let _guard = test_lock().lock().await;
     let app = nockmark_registry::http::router(state().await);
 
     let mut queue = Vec::new();
@@ -213,7 +184,6 @@ async fn pages_load_only_hashed_files_of_ours() {
 /// A link or a tab from then still gets there, and no cache keeps the way.
 #[tokio::test]
 async fn preview_addresses_lead_to_the_pages() {
-    let _guard = test_lock().lock().await;
     let app = nockmark_registry::http::router(state().await);
     for (path, to, title) in [
         ("/next", "/", "nockmark: nockchain mining benchmarks"),
@@ -268,7 +238,6 @@ async fn seed_runs_on(st: &nockmark_registry::http::AppState, hardware: &str) {
 /// address, and nothing else changed.
 #[tokio::test]
 async fn a_runs_address_opens_the_home_page_on_it() {
-    let _guard = test_lock().lock().await;
     let st = state().await;
     let hardware = "NVIDIA GeForce RTX 5090 32GB · host AMD EPYC 7663 56-Core Processor / 112c";
     seed_runs_on(&st, hardware).await;
@@ -312,7 +281,6 @@ async fn a_runs_address_opens_the_home_page_on_it() {
 /// has, the other board's, an unranked run's, or one written another way.
 #[tokio::test]
 async fn an_address_without_a_run_is_a_404_page() {
-    let _guard = test_lock().lock().await;
     let st = state().await;
     seed_runs_on(&st, "hw").await;
     let app = nockmark_registry::http::router(st);
@@ -343,7 +311,6 @@ async fn an_address_without_a_run_is_a_404_page() {
 /// it closes no tag or attribute, opens none, and can't turn the line around.
 #[tokio::test]
 async fn hardware_holding_html_stays_text_in_a_runs_page() {
-    let _guard = test_lock().lock().await;
     let st = state().await;
     let hardware = "</title><script src=/x></script>\"><img src=x onerror='a()'>&lt;\u{202e}{about}";
     seed_runs_on(&st, hardware).await;
@@ -383,7 +350,6 @@ async fn share_image(app: &axum::Router, page: &str) -> (String, String) {
 /// A run's page names an image of that run; the others share the site's.
 #[tokio::test]
 async fn pages_have_a_share_image() {
-    let _guard = test_lock().lock().await;
     let st = state().await;
     let hardware = "NVIDIA GeForce RTX 5090 32GB · host AMD EPYC 7663 56-Core Processor / 112c";
     seed_runs_on(&st, hardware).await;
@@ -420,7 +386,6 @@ async fn pages_have_a_share_image() {
 /// so, and the site's image stands in.
 #[tokio::test]
 async fn a_run_without_a_field_has_the_sites_image() {
-    let _guard = test_lock().lock().await;
     let st = state().await;
     let k2 = 1_u64 << 30;
     let t = tock::zkv5::target_for_attempts(k2).unwrap();
@@ -475,9 +440,8 @@ fn keys(v: &serde_json::Value) -> std::collections::BTreeSet<String> {
 #[tokio::test]
 async fn api_page_lists_the_fields_the_server_answers_with() {
     use nockmark_registry::proving::Proving;
-    let _guard = test_lock().lock().await;
     let page = api_sections();
-    let st = state().await;
+    let st = state_with_own_kernel().await;
     let mut p = econ_seed();
     p.difficulty_observed_at = Some(1);
     p.difficulty_source = Some("https://example.test".into());
@@ -555,7 +519,6 @@ async fn api_page_lists_the_fields_the_server_answers_with() {
 /// router: each is one the server has.
 #[tokio::test]
 async fn api_page_examples_and_links_work() {
-    let _guard = test_lock().lock().await;
     let st = state().await;
     *st.econ.write().await = Some(econ_seed());
     seed_zk_run(&st, 31, NEW_ERA_MS, 4_000, nockmark_registry::proving::Proving::Pipelined).await;
@@ -621,7 +584,6 @@ async fn api_page_examples_and_links_work() {
 /// calls it optional, and taken as far as its challenge with just those.
 #[tokio::test]
 async fn api_page_lists_the_fields_a_run_needs() {
-    let _guard = test_lock().lock().await;
     let page = api_sections();
     let mut st = state().await;
     // More POSTs than one address may send in a minute.
@@ -747,8 +709,7 @@ fn api_page_quotes_the_limits_in_the_code() {
 
 #[tokio::test]
 async fn pre_anthropos_rows_sort_by_proofs_per_sec_desc_unranked() {
-    let _guard = test_lock().lock().await;
-    let st = state().await;
+    let st = state_with_own_kernel().await;
     let app = nockmark_registry::http::router(st.clone());
 
     // Mint two real nonces via the kernel (submit_run requires a known
@@ -815,7 +776,6 @@ async fn pre_anthropos_rows_sort_by_proofs_per_sec_desc_unranked() {
 
 #[tokio::test]
 async fn run_by_id_not_found() {
-    let _guard = test_lock().lock().await;
     let app = nockmark_registry::http::router(state().await);
     let res = app
         .oneshot(Request::get("/runs/999").body(Body::empty()).unwrap())
@@ -826,7 +786,6 @@ async fn run_by_id_not_found() {
 
 #[tokio::test]
 async fn challenge_is_rate_limited_per_ip() {
-    let _guard = test_lock().lock().await;
     let app = nockmark_registry::http::router(state().await);
     // Limit is 10/min/IP on POST /challenge and POST /run. The rate-limit
     // key is the LAST XFF entry (the proxy-appended true client IP); a
@@ -857,7 +816,6 @@ async fn challenge_is_rate_limited_per_ip() {
 
 #[tokio::test]
 async fn run_rejects_oversized_body() {
-    let _guard = test_lock().lock().await;
     let app = nockmark_registry::http::router(state().await);
     let res = app.oneshot(Request::post("/run")
         .header("content-type", "application/json")
@@ -869,7 +827,6 @@ async fn run_rejects_oversized_body() {
 #[tokio::test]
 async fn run_rejects_overlong_strings() {
     use base64::Engine;
-    let _guard = test_lock().lock().await;
     let app = nockmark_registry::http::router(state().await);
     let b64 = base64::engine::general_purpose::STANDARD.encode(GOOD);
     let (status, body) = post_json(app.clone(), "/run?track=zk", serde_json::json!({
@@ -888,7 +845,6 @@ async fn run_rejects_overlong_strings() {
 
 #[tokio::test]
 async fn default_k_is_sixteen_and_test_states_override_it() {
-    let _guard = test_lock().lock().await;
     assert_eq!(nockmark_registry::http::K_DEFAULT, 16);
     // state() boots with k=2 so the 116 KB fixture pairs keep working.
     let app = nockmark_registry::http::router(state().await);
@@ -907,7 +863,6 @@ async fn default_k_is_sixteen_and_test_states_override_it() {
 #[tokio::test]
 async fn ai_challenge_difficulty_tiers() {
     use nockmark_registry::aipow::Statement;
-    let _guard = test_lock().lock().await;
     let app = nockmark_registry::http::router(state().await);
 
     let mint = |path: String| {
@@ -1006,7 +961,6 @@ async fn ai_challenge_difficulty_tiers() {
 
 #[tokio::test]
 async fn economics_unconfigured_returns_503() {
-    let _guard = test_lock().lock().await;
     let app = nockmark_registry::http::router(state().await);
     let res = app
         .oneshot(Request::get("/economics").body(Body::empty()).unwrap())
@@ -1023,7 +977,6 @@ const AI_ANCHOR_MAC_EQUIV_PER_BLOCK: f64 = 18_446_744_073_709_551_616.0; // 2^64
 /// without a track the same answer, byte for byte, as before it took one.
 #[tokio::test]
 async fn economics_history_gives_each_track_its_own_readings() {
-    let _guard = test_lock().lock().await;
     let st = state().await;
     let file = st.econ_history_path();
     let app = nockmark_registry::http::router(st);
@@ -1110,8 +1063,7 @@ async fn seed_ai_run(st: &nockmark_registry::http::AppState) {
 
 #[tokio::test]
 async fn economics_estimates_and_annotates_the_board() {
-    let _guard = test_lock().lock().await;
-    let st = state().await;
+    let st = state_with_own_kernel().await;
     *st.econ.write().await = Some(econ_seed());
     let app = nockmark_registry::http::router(st.clone());
 
@@ -1200,7 +1152,6 @@ async fn economics_estimates_and_annotates_the_board() {
 /// rows stay listed after them, unranked, however fast.
 #[tokio::test]
 async fn ai_board_ranks_only_current_rules_rows() {
-    let _guard = test_lock().lock().await;
     let dir = tempfile::tempdir().unwrap();
     // A pre-ed1edfcc row (no `rules` field, so `legacy` on replay) with a
     // 1 s window: faster than the Hardened row seeded below.
@@ -1239,8 +1190,7 @@ async fn ai_board_ranks_only_current_rules_rows() {
 async fn usd_is_omitted_without_a_price_and_derived_from_nock_with_one() {
     use nockmark_registry::economics::{signif4, AiDifficulty, NockPrice};
 
-    let _guard = test_lock().lock().await;
-    let st = state().await;
+    let st = state_with_own_kernel().await;
     // A fully-observed instance: ZK difficulty, AI difficulty, and a price.
     {
         let mut econ = st.econ.write().await;
@@ -1293,7 +1243,6 @@ async fn usd_is_omitted_without_a_price_and_derived_from_nock_with_one() {
 /// at all — not a zero, and not one quietly derived from ZK difficulty.
 #[tokio::test]
 async fn ai_earnings_are_omitted_until_an_ai_tip_is_observed() {
-    let _guard = test_lock().lock().await;
     let st = state().await;
     *st.econ.write().await = Some(econ_seed()); // ZK only, as every instance boots
     seed_ai_run(&st).await;
@@ -1322,7 +1271,6 @@ async fn ai_earnings_are_omitted_until_an_ai_tip_is_observed() {
 async fn economics_publishes_every_input_needed_to_recompute() {
     use nockmark_registry::economics::{signif4, AiDifficulty, NockPrice};
 
-    let _guard = test_lock().lock().await;
     let st = state().await;
     let now = nockmark_registry::economics::unix_now();
     {
@@ -1434,7 +1382,6 @@ const NEW_ERA_MS: u64 = nockmark_registry::proving::PIPELINED_CLIENT_SINCE_MS + 
 #[tokio::test]
 async fn zk_board_unranks_pre_pipelining_rows_once_a_newer_row_exists() {
     use nockmark_registry::proving::Proving;
-    let _guard = test_lock().lock().await;
     let st = state().await;
     let app = nockmark_registry::http::router(st.clone());
 
@@ -1463,7 +1410,6 @@ async fn zk_board_unranks_pre_pipelining_rows_once_a_newer_row_exists() {
 #[tokio::test]
 async fn a_pipelined_label_does_not_move_any_rank() {
     use nockmark_registry::proving::Proving;
-    let _guard = test_lock().lock().await;
     let st = state().await;
     let app = nockmark_registry::http::router(st.clone());
     seed_zk_run(&st, 51, NEW_ERA_MS, 1_000, Proving::Serial).await; // fast, says serial
@@ -1486,7 +1432,6 @@ async fn a_pipelined_label_does_not_move_any_rank() {
 async fn ai_board_unranks_pre_pipelining_rows_once_a_newer_row_exists() {
     use nockmark_registry::aipow::{default_target, Statement};
     use nockmark_registry::proving::Proving;
-    let _guard = test_lock().lock().await;
     let st = state().await;
     let app = nockmark_registry::http::router(st.clone());
     let seed = |nonce: u64, issued_ms: u64, window_ms: u64, proving: Proving| {
@@ -1524,7 +1469,6 @@ async fn ai_board_unranks_pre_pipelining_rows_once_a_newer_row_exists() {
 /// looked at; an absent one is read as serial.
 #[tokio::test]
 async fn an_unknown_proving_mode_is_refused() {
-    let _guard = test_lock().lock().await;
     let app = nockmark_registry::http::router(state().await);
     let zk = serde_json::json!({
         "nonce": "1", "hardware": "hw", "prover_version": "v",
