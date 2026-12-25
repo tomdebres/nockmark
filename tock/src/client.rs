@@ -12,6 +12,119 @@ fn http(timeout: Duration) -> reqwest::Client {
         .expect("reqwest client")
 }
 
+/// Waits between upload attempts: about three minutes together, so the last one
+/// lands after a registry redeploy.
+const RETRY_WAITS: [Duration; 6] = [
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+];
+
+/// Why one upload attempt gave no run id.
+enum Failed {
+    /// The registry's own refusal: the same bytes would be refused again.
+    Refused(String),
+    /// Anything the network, a proxy or a restart can cause. `after` is the
+    /// registry's own Retry-After.
+    Retry { why: String, after: Option<Duration> },
+}
+
+/// One `POST /run`: the run id, or why there is none.
+async fn post_run(client: &reqwest::Client, url: &str, sub: &impl Serialize) -> Result<u64, Failed> {
+    let retry = |why| Failed::Retry { why, after: None };
+    let resp = client
+        .post(url)
+        .json(sub)
+        .send()
+        .await
+        .map_err(|e| retry(format!("POST {url}: {e}")))?;
+    let status = resp.status();
+    let after = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok()?.parse().ok())
+        .map(Duration::from_secs);
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| retry(format!("POST {url}: reading response body: {e}")))?;
+    let json: Option<serde_json::Value> = serde_json::from_str(&text).ok();
+    if status.is_success() {
+        return json.as_ref().and_then(|v| v["run_id"].as_u64()).ok_or_else(|| {
+            Failed::Refused(format!("POST {url}: response missing run_id"))
+        });
+    }
+    let why = match json.as_ref().and_then(|v| v["error"].as_str()) {
+        Some(msg) => msg.to_string(),
+        None => {
+            let snippet: String = text.chars().take(200).collect();
+            format!("POST {url}: HTTP {status}: {snippet}")
+        }
+    };
+    if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        Err(Failed::Retry { why, after })
+    } else {
+        Err(Failed::Refused(why))
+    }
+}
+
+/// The id of the run recorded for `nonce`, if the board has one.
+async fn recorded_run(client: &reqwest::Client, base: &str, track: &str, nonce: &str) -> Result<Option<u64>, String> {
+    let url = format!("{base}/leaderboard?track={track}");
+    let get = async {
+        let resp = client.get(&url).send().await?.error_for_status()?;
+        resp.json::<Vec<serde_json::Value>>().await
+    };
+    let rows = get.await.map_err(|e| format!("GET {url}: {e}"))?;
+    Ok(rows
+        .iter()
+        .find(|r| r["nonce"].as_u64().is_some_and(|n| n.to_string() == nonce))
+        .and_then(|r| r["id"].as_u64()))
+}
+
+/// Upload a finished run and return its id, trying again after a failure that
+/// isn't the registry's refusal: the run took minutes, the upload seconds.
+///
+/// Trying again can't record a run twice, because a challenge is good for one.
+/// So when the registry took an earlier attempt and its answer was lost, the
+/// next is refused as `nonce-used`, and the run is looked up on the board.
+async fn submit(
+    base: &str,
+    track: &str,
+    nonce: &str,
+    sub: &impl Serialize,
+    timeout: Duration,
+    waits: &[Duration],
+) -> Result<u64, String> {
+    let base = base.trim_end_matches('/');
+    let url = format!("{base}/run?track={track}");
+    let client = http(timeout);
+    let mut waits = waits.iter();
+    let mut tried = false;
+    loop {
+        let (why, after) = match post_run(&client, &url, sub).await {
+            Ok(id) => return Ok(id),
+            Err(Failed::Refused(why)) if tried && why == "nonce-used" => {
+                match recorded_run(&client, base, track, nonce).await {
+                    Ok(Some(id)) => return Ok(id),
+                    Ok(None) => return Err(why),
+                    Err(e) => (e, None),
+                }
+            }
+            Err(Failed::Refused(why)) => return Err(why),
+            Err(Failed::Retry { why, after }) => (why, after),
+        };
+        let Some(&wait) = waits.next() else { return Err(why) };
+        let wait = wait.max(after.unwrap_or_default());
+        eprintln!("upload failed: {why}; trying again in {} s", wait.as_secs());
+        tokio::time::sleep(wait).await;
+        tried = true;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ZK v5 track (M7 step 3): fetch a challenge, submit the winners' proofs
 // ---------------------------------------------------------------------------
@@ -127,32 +240,7 @@ pub async fn fetch_zk_challenge(base: &str, attempts: Option<u64>) -> Result<Che
 /// Returns the recorded run id. The registry verifies every proof twice
 /// (native ~0.1 s, Hoon ~0.5 s each), hence the generous timeout.
 pub async fn submit_zk_run(base: &str, sub: &ZkSubmission) -> Result<u64, String> {
-    let url = format!("{}/run?track=zk", base.trim_end_matches('/'));
-    let resp = http(Duration::from_secs(300))
-        .post(&url)
-        .json(sub)
-        .send()
-        .await
-        .map_err(|e| format!("POST {url}: {e}"))?;
-    let status = resp.status();
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("POST {url}: reading response body: {e}"))?;
-    if !status.is_success() {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-            if let Some(msg) = v["error"].as_str() {
-                return Err(msg.to_string());
-            }
-        }
-        let snippet: String = text.chars().take(200).collect();
-        return Err(format!("POST {url}: HTTP {status}: {snippet}"));
-    }
-    let body: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("POST {url}: bad response JSON: {e}"))?;
-    body["run_id"]
-        .as_u64()
-        .ok_or_else(|| format!("POST {url}: response missing run_id"))
+    submit(base, "zk", &sub.nonce, sub, Duration::from_secs(300), &RETRY_WAITS).await
 }
 
 // ---------------------------------------------------------------------------
@@ -370,32 +458,7 @@ pub async fn fetch_ai_challenge(
 /// registry's one-time verifier-context build (~25 s), hence the generous
 /// timeout on top of k × ~80 ms verifies.
 pub async fn submit_ai_run(base: &str, sub: &AiSubmission) -> Result<u64, String> {
-    let url = format!("{}/run?track=ai", base.trim_end_matches('/'));
-    let resp = http(Duration::from_secs(180))
-        .post(&url)
-        .json(sub)
-        .send()
-        .await
-        .map_err(|e| format!("POST {url}: {e}"))?;
-    let status = resp.status();
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("POST {url}: reading response body: {e}"))?;
-    if !status.is_success() {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-            if let Some(msg) = v["error"].as_str() {
-                return Err(msg.to_string());
-            }
-        }
-        let snippet: String = text.chars().take(200).collect();
-        return Err(format!("POST {url}: HTTP {status}: {snippet}"));
-    }
-    let body: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("POST {url}: bad response JSON: {e}"))?;
-    body["run_id"]
-        .as_u64()
-        .ok_or_else(|| format!("POST {url}: response missing run_id"))
+    submit(base, "ai", &sub.nonce, sub, Duration::from_secs(180), &RETRY_WAITS).await
 }
 
 /// Hardware descriptor for a run whose work was done by an accelerator.
@@ -455,6 +518,88 @@ pub fn hardware_summary(hw: &crate::hardware::Hardware) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A registry that gives these answers in turn, one per connection, and then
+    /// the request lines it saw. An empty answer drops the connection unanswered.
+    fn registry(answers: &'static [&'static str]) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for answer in answers {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(conn.try_clone().unwrap());
+                let (mut first, mut len) = (String::new(), 0);
+                lines.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    lines.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        len = n.trim().parse().unwrap();
+                    }
+                }
+                lines.read_exact(&mut vec![0; len]).unwrap();
+                seen.push(first.trim_end_matches(" HTTP/1.1\r\n").to_string());
+                if let Some((head, body)) = answer.split_once('|') {
+                    let n = body.len();
+                    write!(conn, "HTTP/1.1 {head}\r\nconnection: close\r\ncontent-length: {n}\r\n\r\n{body}")
+                        .unwrap();
+                }
+            }
+            seen
+        });
+        (base, seen)
+    }
+
+    async fn upload(base: &str, waits: usize) -> Result<u64, String> {
+        let sub = serde_json::json!({ "nonce": "42" });
+        submit(base, "zk", "42", &sub, Duration::from_secs(10), &vec![Duration::ZERO; waits]).await
+    }
+
+    const RUN: &str = "POST /run?track=zk";
+
+    #[tokio::test]
+    async fn an_upload_outlives_a_dropped_connection_and_a_restart() {
+        let (base, seen) = registry(&[
+            "",
+            "502 Bad Gateway|<html>",
+            "429 Too Many Requests\r\nretry-after: 0|{\"error\":\"rate limit exceeded\"}",
+            "200 OK|{\"run_id\":7}",
+        ]);
+        assert_eq!(upload(&base, 3).await, Ok(7));
+        assert_eq!(seen.join().unwrap(), [RUN; 4]);
+    }
+
+    /// The registry took the first upload and its answer was lost.
+    #[tokio::test]
+    async fn a_run_already_recorded_is_reported_as_recorded() {
+        let (base, seen) = registry(&[
+            "",
+            "400 Bad Request|{\"error\":\"nonce-used\"}",
+            "200 OK|[{\"id\":8,\"nonce\":41},{\"id\":9,\"nonce\":42}]",
+        ]);
+        assert_eq!(upload(&base, 3).await, Ok(9));
+        assert_eq!(seen.join().unwrap(), [RUN, RUN, "GET /leaderboard?track=zk"]);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_final() {
+        let (base, seen) = registry(&["400 Bad Request|{\"error\":\"nonce-used\"}"]);
+        assert_eq!(upload(&base, 3).await, Err("nonce-used".into()));
+        assert_eq!(seen.join().unwrap(), [RUN]);
+    }
+
+    #[tokio::test]
+    async fn it_gives_up_after_the_last_wait() {
+        let (base, seen) = registry(&["503 Service Unavailable|busy"; 3]);
+        let err = upload(&base, 2).await.unwrap_err();
+        assert!(err.contains("503") && err.contains("busy"), "got: {err}");
+        assert_eq!(seen.join().unwrap(), [RUN; 3]);
+    }
 
     /// The statement crosses the wire as a string, and the DENSE submission
     /// must stay byte-identical to M5's: no `statement` key at all. (The
