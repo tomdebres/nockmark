@@ -108,17 +108,12 @@ with tempfile.TemporaryDirectory() as d:
         r = subprocess.run(["node", "--check", p], capture_output=True, text=True)
         if r.returncode: print(f"{f}:\n{r.stderr}", file=sys.stderr); bad = 1
 sys.exit(bad)' "${js[@]}"
-# The reviewer's bookkeeping (devkit's, verbatim). Node is on the runner and the Mac.
-step 'reviewer rounds (node --test test/review-round.test.mjs)' \
-  node --test test/review-round.test.mjs
-# Risk tier's matcher, its table (.github/high-risk-paths.md) and CODEOWNERS
-# (devkit's, verbatim).
-step 'risk tier (node --test test/risk-tier.test.mjs)' \
-  node --test test/risk-tier.test.mjs
-# The home page's sums and rounding (registry/static/assets/numbers.js), on the
-# rows saved in bench-results/econ/.
-step 'number rules (node --test test/numbers.test.mjs)' \
-  node --test test/numbers.test.mjs
+# Side by side, as they share nothing: the reviewer's bookkeeping and Risk tier's
+# matcher, its table (.github/high-risk-paths.md) and CODEOWNERS (both devkit's,
+# verbatim), and the home page's sums and rounding (registry/static/assets/numbers.js)
+# on the rows saved in bench-results/econ/. Node is on the runner and the Mac.
+step 'node --test: reviewer rounds, risk tier, number rules' \
+  node --test test/review-round.test.mjs test/risk-tier.test.mjs test/numbers.test.mjs
 
 if [ "$mode" = full ]; then
   # ---- full only: slow, or needs something shared -------------------------
@@ -162,6 +157,9 @@ if [ "$mode" = full ]; then
   step 'seed tock/assets/ from deploy/assets/ (when absent)' \
     bash -c 'mkdir -p tock/assets && for j in roswell registry; do
       [ -e "tock/assets/$j.jam" ] || cp "deploy/assets/$j.jam" "tock/assets/$j.jam"; done'
+  # A fresh checkout starts from the last good build of the same dependencies on this
+  # Mac, and a good build becomes that (macOS only).
+  step 'start target/ from the kept build (when absent)' scripts/kept-target.sh take
   # From inside each crate, not --manifest-path: cargo finds .cargo/config.toml
   # from the directory it runs in, and registry's sets KERNEL_JAM_PATH.
   # (Cargo also prints an "invalid character `{`" error for a template
@@ -169,6 +167,7 @@ if [ "$mode" = full ]; then
   # failure.)
   step 'cargo test: tock' bash -c 'cd tock && cargo test'
   step 'cargo test: registry' bash -c 'cd registry && cargo test'
+  step 'keep this build for the next checkout (when newer)' scripts/kept-target.sh keep
 fi
 
 if [ "$steps" -eq 0 ]; then
