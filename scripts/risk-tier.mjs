@@ -38,7 +38,8 @@ const START = '<!-- high-risk-paths -->';
 const END = '<!-- /high-risk-paths -->';
 
 // Root-relative globs: `*` and `?` stay inside one directory, `**` crosses any
-// number, and `**/` may be none at all.
+// number, and `**/` may be none at all. A line break in a file name is a
+// character like any other (the s flag).
 export function globToRegExp(glob) {
   if (!glob || glob.startsWith('/') || glob.includes('\\')) throw new Error(`not a root-relative glob: ${glob}`);
   let re = '';
@@ -50,7 +51,7 @@ export function globToRegExp(glob) {
     else if (c === '?') re += '[^/]';
     else re += c.replace(/[.+^${}()|[\]]/g, '\\$&');
   }
-  return new RegExp(`^${re}$`);
+  return new RegExp(`^${re}$`, 's');
 }
 
 // The table between the markers: | `glob` | any or deleted | why |.
@@ -110,9 +111,14 @@ export function match(rules, changes) {
 // Timeline events after which no earlier review counts. A force-push moves the
 // reviews on the old head to the new one: GitHub rewrites their commit_id, so
 // an approval of one diff would pass another (devkit#74). A retarget changes
-// what the PR merges without a new commit. A plain push needs neither: the
+// what the PR merges without a new commit, and so does GitHub's own, when a
+// stacked PR's base branch is deleted. A plain push needs none of these: the
 // reviews stay on the commit they were given on.
-const MOVES = { head_ref_force_pushed: 'the force-push', base_ref_changed: 'the base change' };
+const MOVES = {
+  head_ref_force_pushed: 'the force-push',
+  base_ref_changed: 'the base change',
+  automatic_base_change_succeeded: "GitHub's own base change",
+};
 
 // The latest of MOVES in a PR's timeline, or null. One with a time that won't
 // parse counts as the latest of all, so no review is after it.
