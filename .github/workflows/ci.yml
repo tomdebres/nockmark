@@ -71,8 +71,23 @@ jobs:
           df -h /
           find "${TMPDIR:-/tmp}" -mindepth 1 -maxdepth 1 \( -name '.tmp*' -o -name 'nockmark-verify.*' \) | sort > "$RUNNER_TEMP/tmp-before"
           echo "$(wc -l < "$RUNNER_TEMP/tmp-before") temp dirs"
+      # Part 4 needs the dense AI verifier's context, over a minute's work, only for a
+      # refusal. Part 2 builds and tests that context in every run, and saves it here
+      # for part 4 of the next one. Part 4 builds its own when these files changed.
+      - uses: actions/cache/restore@v4
+        if: ${{ matrix.part == 4 }}
+        with:
+          path: ${{ runner.temp }}/ai-contexts
+          key: ai-context-dense-${{ hashFiles('registry/Cargo.lock', 'registry/src/aipow.rs', 'tock/src/aipow.rs') }}
       - name: ./verify
+        env:
+          NOCKMARK_TEST_CONTEXTS: ${{ runner.temp }}/ai-contexts
         run: ./verify --part ${{ matrix.part }}/4
+      - uses: actions/cache/save@v4
+        if: ${{ matrix.part == 2 }}
+        with:
+          path: ${{ runner.temp }}/ai-contexts
+          key: ai-context-dense-${{ hashFiles('registry/Cargo.lock', 'registry/src/aipow.rs', 'tock/src/aipow.rs') }}
       # Also after a failed ./verify: it must clean up on failure too.
       - name: ./verify left no temp dirs
         if: ${{ !cancelled() }}
