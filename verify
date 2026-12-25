@@ -119,12 +119,13 @@ with tempfile.TemporaryDirectory() as d:
         r = subprocess.run(["node", "--check", p], capture_output=True, text=True)
         if r.returncode: print(f"{f}:\n{r.stderr}", file=sys.stderr); bad = 1
 sys.exit(bad)' "${js[@]}"
-# Side by side, as they share nothing: the reviewer's bookkeeping and Risk tier's
-# matcher, its table (.github/high-risk-paths.md) and CODEOWNERS (both devkit's,
-# verbatim), and the home page's sums and rounding (registry/static/assets/numbers.js)
-# on the rows saved in bench-results/econ/. Node is on the runner and the Mac.
-step 'node --test: reviewer rounds, risk tier, number rules' \
-  node --test test/review-round.test.mjs test/risk-tier.test.mjs test/numbers.test.mjs
+# Side by side, as they share nothing: Risk tier's table
+# (.github/high-risk-paths.md), its CODEOWNERS and that both gate scripts are the
+# copies devkit tested (devkit's test, verbatim), and the home page's sums and
+# rounding (registry/static/assets/numbers.js) on the rows saved in
+# bench-results/econ/. Node is on the runner and the Mac.
+step 'node --test: risk tier, number rules' \
+  node --test test/risk-tier.test.mjs test/numbers.test.mjs
 
 if [ "$mode" = full ]; then
   # ---- full only: slow, or needs something shared -------------------------

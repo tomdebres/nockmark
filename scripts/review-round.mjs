@@ -10,10 +10,10 @@
 // a marker from anyone else is ignored): the round, the head it reviewed and
 // the Important findings still open. Round 1 reviews the whole PR; later rounds
 // only the commits since the last reviewed head, and whether the open findings
-// were fixed. A push after round 3 that still left an Important finding open
-// gets "round cap reached", label review-cap, red; after a clean round it gets
-// one more diff-only round. report exits 1 only for an open Important finding
-// or the cap. Anything
+// were fixed. Once round 3 or later ends with an Important finding open, the
+// next push gets "round cap reached" unreviewed, label review-cap, red; after
+// a clean round it gets one more diff-only round. report exits 1 only for an
+// open Important finding or the cap. Anything
 // else going wrong (token, outage, timeout, a malformed answer) passes with a
 // warning, so an outage never blocks every merge.
 //
@@ -168,7 +168,7 @@ export function report({ plan: p, outcome, output, head, classify }) {
   section('Pre-existing (already on main; never blocks)', old);
   section('Upstream (in upstream\'s own changes; upstream\'s to fix, never blocks)', theirs);
   if (open.length && p.round >= CAP) {
-    body.push('', `Round ${ofCap(p.round)}: if another push still leaves these open, the round cap stops this PR. If the approach is fighting the reviewer, rethink it now.`);
+    body.push('', `Round ${ofCap(p.round)} left these open. A push of new commits to this PR now gets the round cap without being reviewed: rethink the approach and open a fresh PR.`);
   }
   return done(open.length ? 1 : 0, body.join('\n'), { round: p.round, reviewed: head, open, verdict }, scoped.warning ? { warning: scoped.warning } : {});
 }
