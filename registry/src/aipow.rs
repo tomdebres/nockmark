@@ -981,6 +981,11 @@ pub fn verify_submission(
         .map_err(|e| format!("compact certificate verify: {e:?}"))
 }
 
+/// Held by every test that sets a `NOCKMARK_AI_*` variable: the environment belongs
+/// to the whole process, and its tests run at once.
+#[cfg(test)]
+pub(crate) static TEST_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1504,8 +1509,7 @@ mod tests {
 
     #[test]
     fn k_and_target_env_defaults() {
-        // (Env is process-global; these vars are only read here and in
-        // boot, and this test restores them.)
+        let _env = TEST_ENV.lock().unwrap();
         std::env::remove_var("NOCKMARK_AI_K");
         std::env::remove_var("NOCKMARK_AI_TARGET");
         assert_eq!(k_from_env(), AI_K_DEFAULT);

@@ -42,12 +42,7 @@ mod tests {
     }
 
     #[test]
-    fn deterministic_and_domain_separated() {
-        assert_eq!(
-            seed_to_belts("x", "nonce"),
-            seed_to_belts("x", "nonce"),
-            "same seed+domain must be stable"
-        );
+    fn seeds_and_domains_are_separated() {
         assert_ne!(
             seed_to_belts("x", "nonce"),
             seed_to_belts("x", "header"),

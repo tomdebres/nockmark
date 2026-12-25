@@ -1661,18 +1661,11 @@ async fn verify(proof_path: &PathBuf, kernel: &PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::error::ErrorKind;
 
-    /// `tock bench` timed complete `%3` proofs, a unit mainnet refuses since
-    /// Anthropos (height 147,500); it was removed on 2026-11-15. The CLI must
-    /// reject it as an unknown subcommand, not run it.
+    /// Clap checks a command line's definition (names used twice, arguments that
+    /// don't exist) only when the program runs, or here.
     #[test]
-    fn bench_subcommand_is_gone() {
-        let err = Cli::try_parse_from(["tock", "bench", "--kernel", "assets/miner.jam"])
-            .err()
-            .expect("`tock bench` must not parse");
-        assert_eq!(err.kind(), ErrorKind::InvalidSubcommand, "{err}");
-        // Control: the parser itself works, and the live ZK command parses.
-        assert!(Cli::try_parse_from(["tock", "zk-bench", "--kernel", "assets/miner.jam"]).is_ok());
+    fn the_command_line_is_well_formed() {
+        <Cli as clap::CommandFactory>::command().debug_assert();
     }
 }

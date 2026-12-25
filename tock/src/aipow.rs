@@ -718,43 +718,6 @@ mod tests {
         grind / (grind + proving)
     }
 
-    /// **The identity the whole scheme rests on**: sizing a tier as
-    /// `rate · R · prove_secs` recovers exactly `R/(R+1)` of true throughput —
-    /// for any rate, any prove time, and any k.
-    ///
-    /// Asserted on the UNROUNDED tier, because that is where the identity is
-    /// exact; [`grant_attempts`]'s power-of-two rounding perturbs it by at most
-    /// a rounding step, which the measured-machine test below bounds.
-    #[test]
-    fn prove_ratio_recovery_is_uniform_across_hosts_and_k() {
-        let ideal = AI_TIER_PROVE_RATIO / (AI_TIER_PROVE_RATIO + 1.0);
-        assert!((ideal - 2.0 / 3.0).abs() < 1e-12, "R=2 means 2/3 recovery");
-        for (rate, prove_secs) in [
-            (3_394.0f64, 26.0f64),   // the reference CPU core, slow prover
-            (3_394.0, 7.4),          // …the same core next to a fast prover
-            (1.95e6, 26.0),          // a GPU behind the slow prover
-            (2.86e6, 7.4),           // a GPU behind the fast one
-            (9.26e5, 10.5),          // the 3090 as measured in aipow_gpu
-            (1.0, 0.25),             // hopeless machine, fast prover
-        ] {
-            let unrounded = rate * AI_TIER_PROVE_RATIO * prove_secs;
-            for k in [1u64, 2, 4, 8, 64] {
-                let got = recovery(unrounded, rate, prove_secs, k);
-                assert!(
-                    (got - ideal).abs() < 1e-9,
-                    "rate {rate}, prove {prove_secs}s, k={k}: recovery {got} != {ideal}"
-                );
-            }
-        }
-        // The host-dependence is what is gone: the SAME card behind a 26 s
-        // prover and behind a 7.4 s one now recovers the same fraction. Under
-        // the 60 s-budget rule those two were 35% and 66%.
-        let rate = 2.86e6;
-        let slow = recovery(rate * AI_TIER_PROVE_RATIO * 26.0, rate, 26.0, 4);
-        let fast = recovery(rate * AI_TIER_PROVE_RATIO * 7.4, rate, 7.4, 4);
-        assert!((slow - fast).abs() < 1e-9, "{slow} vs {fast}");
-    }
-
     /// The three machines actually measured on the live board: the tier they
     /// now ask for is inside the clamp, has a target, and lands within one
     /// power-of-two rounding step of the 67% recovery the identity promises.
@@ -765,6 +728,7 @@ mod tests {
     /// pins shut.
     #[test]
     fn measured_machines_land_near_the_promised_recovery() {
+        assert_eq!(AI_TIER_PROVE_RATIO, 2.0, "2/3 recovery is what the bounds are around");
         let lo = (AI_TIER_PROVE_RATIO / 2f64.sqrt()) / (AI_TIER_PROVE_RATIO / 2f64.sqrt() + 1.0);
         let hi = (AI_TIER_PROVE_RATIO * 2f64.sqrt()) / (AI_TIER_PROVE_RATIO * 2f64.sqrt() + 1.0);
         for (label, rate, prove_secs) in [

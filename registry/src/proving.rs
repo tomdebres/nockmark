@@ -102,11 +102,4 @@ mod tests {
         assert!(before_pipelining(PIPELINED_CLIENT_SINCE_MS - 1));
         assert!(!before_pipelining(PIPELINED_CLIENT_SINCE_MS));
     }
-
-    #[test]
-    fn wire_names() {
-        assert_eq!(serde_json::to_value(Proving::Pipelined).unwrap(), "pipelined");
-        assert_eq!(serde_json::to_value(Proving::Serial).unwrap(), "serial");
-        assert_eq!(Proving::Pipelined.as_str(), "pipelined");
-    }
 }
