@@ -10,6 +10,8 @@
 #                    nightly job needs.
 #   ./verify         Everything a PR needs before it opens: the fast steps,
 #                    then the slow ones. land runs it.
+#   ./verify --part <n>/4   One of the four parts CI runs side by side. Together
+#                    they are ./verify.
 #
 # Exits 0 when every step passed, 1 at the first that failed, 2 on usage. With
 # no steps it fails: a check that has never run proves nothing. It never
@@ -17,11 +19,20 @@
 set -eu
 cd "$(dirname "$0")"
 
-usage() { echo "usage: ./verify [--fast]" >&2; exit 2; }
-[ $# -le 1 ] || usage
-case "${1-}" in
-  --fast) mode=fast ;;
-  '') mode=full ;;
+# The registry test files that make real AI proofs: minutes each in CI, so each is a
+# part of its own there, and part 1 is everything else, any new test file included.
+alone=(aipow_http aipow_mainnet_rules aipow_moe_http)
+parts=$((${#alone[@]} + 1))
+
+usage() { echo "usage: ./verify [--fast | --part <n>/$parts]" >&2; exit 2; }
+part=
+case "$#:${1-}" in
+  1:--fast) mode=fast ;;
+  0:) mode=full ;;
+  # The total has to be right: a caller that expects fewer parts would leave one out.
+  2:--part) case "$2" in [1-9]/"$parts") ;; *) usage ;; esac
+    mode=full part=${2%/*}
+    [ "$part" -le "$parts" ] || usage ;;
   *) usage ;;
 esac
 
@@ -165,8 +176,22 @@ if [ "$mode" = full ]; then
   # (Cargo also prints an "invalid character `{`" error for a template
   # Cargo.toml in the nockchain git checkout; it is a scan warning, not a
   # failure.)
-  step 'cargo test: tock' bash -c 'cd tock && cargo test'
-  step 'cargo test: registry' bash -c 'cd registry && cargo test'
+  if [ -z "$part" ]; then
+    step 'cargo test: tock' bash -c 'cd tock && cargo test'
+    step 'cargo test: registry' bash -c 'cd registry && cargo test'
+  elif [ "$part" = 1 ]; then
+    rest=()
+    for f in registry/tests/*.rs; do
+      t=$(basename "$f" .rs)
+      case " ${alone[*]} " in *" $t "*) ;; *) rest+=(--test "$t") ;; esac
+    done
+    step 'cargo test: tock' bash -c 'cd tock && cargo test'
+    step "cargo test: registry, all but ${alone[*]}" \
+      bash -c 'cd registry && cargo test --lib --bins "$@" && cargo test --doc' _ "${rest[@]}"
+  else
+    t=${alone[$((part - 2))]}
+    step "cargo test: registry, $t" bash -c 'cd registry && cargo test --test "$1"' _ "$t"
+  fi
   step 'keep this build for the next checkout (when newer)' scripts/kept-target.sh keep
 fi
 
@@ -174,5 +199,6 @@ if [ "$steps" -eq 0 ]; then
   echo "verify: no steps yet: add this repo's checks to ./verify" >&2
   exit 1
 fi
-[ "$mode" = fast ] && label='./verify --fast' || label='./verify'
+label="./verify${part:+ --part $part/$parts}"
+[ "$mode" = full ] || label='./verify --fast'
 echo "$label: ok, $steps steps, $SECONDS s"
