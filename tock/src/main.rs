@@ -212,6 +212,10 @@ async fn main() {
         } => {
             let statement = client::AiStatement::parse(&statement)
                 .unwrap_or_else(|e| panic!("bad --statement: {e}"));
+            // Now, not after the run: a mistyped folder is found before the work.
+            if let Some(dir) = &out_dir {
+                std::fs::create_dir_all(dir).expect("could not create --out-dir");
+            }
             // Which backend grinds — settled before the calibration, because
             // the calibration must measure the backend that will do the work.
             let backend = resolve_backend(statement, gpu, gpu_batch);
@@ -619,10 +623,8 @@ async fn ai_bench(
     }
 
     if let Some(dir) = &out_dir {
-        std::fs::create_dir_all(dir).expect("could not create --out-dir");
         for w in &summary.wins {
-            let path = dir.join(format!("cert-{}.bin", w.extranonce));
-            std::fs::write(&path, &w.cert_bytes).expect("could not write certificate");
+            keep(dir, &format!("cert-{}.bin", w.extranonce), &w.cert_bytes);
         }
         println!(
             "  certs:        {} written to {}",
@@ -903,10 +905,8 @@ async fn ai_bench_moe(
     }
 
     if let Some(dir) = &out_dir {
-        std::fs::create_dir_all(dir).expect("could not create --out-dir");
         for w in &summary.wins {
-            let path = dir.join(format!("moe-cert-{}.bin", w.ordinal));
-            std::fs::write(&path, &w.cert_bytes).expect("could not write certificate");
+            keep(dir, &format!("moe-cert-{}.bin", w.ordinal), &w.cert_bytes);
         }
         println!(
             "  certs:        {} written to {}",
@@ -1165,10 +1165,8 @@ async fn ai_bench_peak(
         );
     }
     if let Some(dir) = &out_dir {
-        std::fs::create_dir_all(dir).expect("could not create --out-dir");
         for w in &summary.wins {
-            let path = dir.join(format!("peak-artifact-{}.jam", w.index));
-            std::fs::write(&path, &w.artifact_jam).expect("could not write artifact");
+            keep(dir, &format!("peak-artifact-{}.jam", w.index), &w.artifact_jam);
         }
         println!("  artifacts:    {} written to {}", summary.wins.len(), dir.display());
     }
@@ -1333,6 +1331,15 @@ struct ZkBenchArgs {
     report: Option<PathBuf>,
 }
 
+/// Write one of a finished run's files to `--out-dir`. A full disk is said, not
+/// fatal: the run is still to be submitted.
+fn keep(dir: &std::path::Path, name: &str, bytes: &[u8]) {
+    let path = dir.join(name);
+    if let Err(e) = std::fs::write(&path, bytes) {
+        eprintln!("could not write {}: {e}; going on without it", path.display());
+    }
+}
+
 /// `tock zk-bench`: calibrate (before any challenge exists), mint, then grind
 /// and prove at once ([`zkv5::run_pipelined`]), submit.
 async fn zk_bench(a: ZkBenchArgs) {
@@ -1454,8 +1461,7 @@ async fn zk_bench(a: ZkBenchArgs) {
             w.worker
         );
         if let Some(dir) = &out_dir {
-            std::fs::write(dir.join(format!("proof-{i}.jam")), &w.proof.proof_jam)
-                .expect("could not write proof jam");
+            keep(dir, &format!("proof-{i}.jam"), &w.proof.proof_jam);
         }
         proofs.push(base64::engine::general_purpose::STANDARD.encode(&w.proof.proof_jam));
     }
